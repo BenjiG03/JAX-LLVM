@@ -41,7 +41,7 @@ def compile_for_avx512(request, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(machine_code, "target_machine", lambda: target.create_target_machine(opt=3, **options))
             patch.setattr(llvm_module, "vector_register_bytes", lambda: REGISTER_BYTES[request.param])
-            for user in (machine_code, ir_builder, llvm_errors):
+            for user in (machine_code, ir_builder):
                 patch.setattr(user, "has_avx512", lambda: True)
             compiled = compile_program(module, interceptor.settings)
             optimized = [compiled_module.optimized for compiled_module in compiled.modules]
@@ -129,19 +129,17 @@ def test_repeated_division(compile_for_avx512):
     x, y = RANDOM.normal(size=(13, 5)), np.arange(5) - 2
     assert_matches_jax(quotients_of_quotients, x, y)
     text, _, _ = compile_for_avx512(quotients_of_quotients, x, y)
-    assert "llvm.loop.vectorize.enable" in text
+    assert " = freeze i64 " in text
 
 
-def test_loops_that_are_vectorized(compile_for_avx512):
-    """These do not divide quotients, or have enough iterations."""
-    for program, size in (
-        (lambda x, y: lax.div(x, y), 15),
-        (lambda x, y: lax.div(x, y) + lax.rem(y, x), 15),
-        (lambda x, y: lax.rem(lax.div(x, y), y), 16),
-        (lambda x, y: lax.rem(lax.div(x, y), y), 1000),
-    ):
-        text, _, _ = compile_for_avx512(program, np.ones(size, np.int32), np.ones(size, np.int32))
-        assert "llvm.loop.vectorize.enable" not in text
+def test_vectorized_repeated_division(compile_for_avx512):
+    """The other calculations in such loops still use SIMD registers."""
+    divide = lambda x, y, z: lax.rem(lax.div(x, jnp.broadcast_to(y, x.shape)), jnp.broadcast_to(z, x.shape))
+    program = lambda x, y, z: divide(x, y, z) + jnp.sqrt(x * 0.3)
+    x, y, z = RANDOM.integers(1, 1000, (300, 15)), RANDOM.integers(1, 9, 15), RANDOM.integers(1, 9, 15)
+    assert_matches_jax(program, x, y, z)
+    _, optimized, _ = compile_for_avx512(program, x, y, z)
+    assert re.search(r"@llvm\.sqrt\.v\d+f64", optimized)
 
 
 def test_selected_truth_values(compile_for_avx512):

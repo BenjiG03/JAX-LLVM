@@ -234,17 +234,11 @@ class ModuleBuilder:
         self.imported_symbols[name] = None
 
     def loop_options(
-        self,
-        unroll: bool = True,
-        vectorize_before_unrolling: bool = False,
-        interleave: bool = False,
-        vectorize: bool = True,
+        self, unroll: bool = True, vectorize_before_unrolling: bool = False, interleave: bool = False
     ) -> str:
         """Metadata for the closing branch of a loop, if it needs any."""
         options = [] if unroll else [_NO_UNROLLING]
         options += _VECTORIZE_BEFORE_UNROLLING * vectorize_before_unrolling + _INTERLEAVE * interleave
-        if not vectorize:
-            options.append(self.metadata('!"llvm.loop.vectorize.enable"', "i1 false"))
         if scalable_register_bytes() == vector_register_bytes():
             options.append(self._registers_of_fixed_size)
         return f", !llvm.loop {self._unique_metadata(*options)}" if options else ""

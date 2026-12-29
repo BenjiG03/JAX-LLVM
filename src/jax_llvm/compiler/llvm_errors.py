@@ -1,12 +1,9 @@
-"""Avoids errors of LLVM 22, all of which only concern processors with AVX-512.
+"""Changes optimized modules so that LLVM 22 generates correct machine code for AVX-512.
 
-They are in parts of LLVM that cannot be switched off.
+Both errors are in parts of LLVM that cannot be switched off.
 """
 
 import re
-from collections.abc import Iterable
-
-from ..processor import has_avx512
 
 # An instruction that stores some of the integers in a SIMD register, if a constant selects them
 _STORE_OF_INTEGERS = re.compile(
@@ -14,9 +11,6 @@ _STORE_OF_INTEGERS = re.compile(
     r"ptr [^%@]*align (\d+) ([%@][\w.]+), <\d+ x i1> <([^>]*)>\)(?: #\d+)?(.*)$",
     re.MULTILINE,
 )
-_NAME = re.compile(r"%[\w.]+")
-_DIVISION = re.compile(r"  %[\w.]+ = [su](?:div|rem) i\d+ \S+ %")
-_LEFT_OVER_ITERATIONS = 16  # Loops with fewer iterations use incomplete registers.
 _FUNCTION = re.compile(r"^define .*?^}$", re.MULTILINE | re.DOTALL)
 # Conditions that are the highest bits of integers, perhaps after a shift, and what follows from the conditions
 _SIGNS = re.compile(
@@ -38,28 +32,6 @@ _COPY_SIGNS = {
     (128, "i64"): ("llvm.x86.sse2.movmsk.pd", "<2 x double>"),
     (256, "i64"): ("llvm.x86.avx.movmsk.pd.256", "<4 x double>"),
 }
-
-
-def stops_vectorizer(trip_count: int, body: Iterable[str]) -> bool:
-    """Whether LLVM may stop the process while it vectorizes a loop.
-
-    If the iterations do not fill the SIMD registers, LLVM divides integers one by one.  It has two estimates of the
-    time for this, and requires that they prefer the same size of registers.  But they differ if a quotient is divided
-    again.
-    """
-    fills_registers = trip_count & (trip_count - 1) == 0
-    if trip_count >= _LEFT_OVER_ITERATIONS or fills_registers or not has_avx512():
-        return False
-    quotients: set[str] = set()  # and what depends on them
-    for line in body:
-        result, *operands = _NAME.findall(line) or [""]
-        is_division = _DIVISION.match(line) is not None
-        depends_on_quotient = not quotients.isdisjoint(operands)
-        if is_division and depends_on_quotient:
-            return True
-        if is_division or depends_on_quotient:
-            quotients.add(result)
-    return False
 
 
 def without_errors_for_avx512(module: str) -> str:
