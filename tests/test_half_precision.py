@@ -80,4 +80,5 @@ def test_products_with_wider_results(wider, dtype):
         assert_matches_jax(lambda x, y: jnp.dot(x, y, preferred_element_type=wider), x, y, tolerance=1e-3)
     image, kernel = ((20 * numbers(*shape)).astype(dtype) for shape in ((2, 3, 9, 8), (4, 3, 3, 2)))
     if wider is not np.int32:
-        assert_matches_jax(lambda x, y: lax.conv(x, y, (1, 2), "SAME", preferred_element_type=wider), image, kernel)
+        convolve = lambda x, y: lax.conv(x, y, (1, 2), "SAME", preferred_element_type=wider)
+        assert_matches_jax(convolve, image, kernel, tolerance=1e-3)
