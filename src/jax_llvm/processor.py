@@ -64,6 +64,10 @@ def processor_features() -> tuple[str, ...]:
     return tuple(sorted(name for name, is_supported in llvm.get_host_cpu_features().items() if is_supported))
 
 
+def has_avx512() -> bool:
+    return "avx512f" in processor_features()
+
+
 @functools.cache
 def has_slow_masked_stores() -> bool:
     """Whether it takes much longer to store some elements of a vector than to store all of them.
@@ -81,7 +85,7 @@ def vector_register_bytes() -> int:
     LLVM makes the same choice for most processors: those of Intel may reduce
     their clock rate while they execute instructions for 64 bytes.
     """
-    if "avx512f" in processor_features() and llvm.get_host_cpu_name().startswith("znver"):
+    if has_avx512() and llvm.get_host_cpu_name().startswith("znver"):
         return 64
     return 32 if "avx" in processor_features() else 16
 
