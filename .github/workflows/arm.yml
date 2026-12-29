@@ -1,6 +1,6 @@
 name: ARM
 
-# Compares settings for the SIMD registers of ARM processors: SVE, SVE with a known width, and NEON only.
+# Compares settings for the SIMD registers of ARM processors: SVE, NEON only, and registers of a fixed width with instructions of SVE.
 on:
   push:
     branches: [arm-tests]
@@ -37,7 +37,7 @@ jobs:
           if-no-files-found: error
 
   speed:
-    name: Speed of ${{ matrix.suite }} with ${{ matrix.threads }} threads
+    name: Speed of ${{ matrix.suite }} with ${{ matrix.threads }} threads, run ${{ matrix.run }}
     needs: wheel
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -46,6 +46,9 @@ jobs:
       matrix:
         suite: [micro, loops, scientific, small, tune]
         threads: [1, 4]
+        run: [1, 2]
+        exclude:
+          - {threads: 1, run: 2}
     env:
       JAX_LLVM: 1
       JAX_LLVM_FALLBACK: error
@@ -67,18 +70,31 @@ jobs:
           python -m pip install --no-index --no-deps --find-links dist jax-llvm
           python -m pip install jax-llvm jax --group test
           cat > setting.py <<'EOF'
-          """Settings for SIMD registers of ARM: sve (what LLVM chooses), width (128 bits are known), neon (no SVE).  Also a plugin of pytest."""
+          """Settings for SIMD registers of ARM: sve (what LLVM chooses), neon (no SVE), fixed (SVE instructions, but registers of a fixed
+          width in loops).  Also a plugin of pytest."""
           import os, platform, re
           from jax_llvm.compiler import machine_code as mc
           seen = []
           _processor, _optimize = mc._processor, mc.optimize
+          BRANCH = re.compile(r"^(  br i1 %\S+, label %(\S+), label %\S+?)(, !llvm\.loop (!\d+))?$", re.M)
+          def fixed_width(text):
+              """Adds an option to every loop."""
+              extra, changed, defined = [], set(), set()
+              def add(match):
+                  branch, target, _, node = match.groups()
+                  if node: changed.add(node); return match[0]
+                  if f"\n{target}:" not in text[:match.start()]: return match[0]  # not a loop
+                  name = f"!{900_000 + len(extra)}"; extra.append(f"{name} = distinct !{{{name}, !899999}}"); return f"{branch}, !llvm.loop {name}"
+              text = BRANCH.sub(add, text)
+              for node in changed:
+                  text, count = re.subn(rf"^({node} = distinct !\{{.*)\}}$", r"\1, !899999}", text, flags=re.M); assert count == 1, node
+              return "\n".join([text, *extra, '!899999 = !{!"llvm.loop.vectorize.scalable.enable", i1 false}', ""])
           def use(name):
               processor = dict(_processor())
               if name == "neon" and platform.machine() == "aarch64": processor["features"] += ",-sve"
               mc._processor = lambda: processor
               def optimize(text):
-                  if name == "width": text = re.sub(r' alignstack\(16\) "prefer', ' vscale_range(1,1) alignstack(16) "prefer', text)
-                  module = _optimize(text); seen.append("vscale x" in str(module)); return module
+                  module = _optimize(fixed_width(text) if name == "fixed" else text); seen.append("vscale x" in str(module)); return module
               mc.optimize = optimize
           if os.environ.get("SETTING"): use(os.environ["SETTING"])
           EOF
@@ -94,7 +110,7 @@ jobs:
           from jax_llvm import processor
           from jax_llvm.interception import install
           import setting
-          install(); V = ("sve", "width", "neon"); R = np.random.default_rng(0)
+          install(); V = ("sve", "neon", "fixed"); R = np.random.default_rng(0)
           def micro():
               r = lambda *s, d=np.float64: jnp.asarray(R.normal(size=s).astype(d))
               outer = lambda x: lax.fori_loop(0, x.size, lambda i, y: lax.fori_loop(0, x.size, lambda j, y: y.at[i, j].set(x[i] * x[j]), y), jnp.zeros((x.size, x.size)))
@@ -116,7 +132,7 @@ jobs:
                   return load_programs(None)
               import measure
               return measure.programs(suite)
-          print(sys.argv[1], processor.name(), "sve" in processor.processor_features(), "threads", os.environ.get("JAX_LLVM_NUM_THREADS"), "| ms with sve; time relative to it, in both halves of the measurement: width, neon")
+          print(sys.argv[1], processor.name(), "sve" in processor.processor_features(), "threads", os.environ.get("JAX_LLVM_NUM_THREADS"), "| ms with sve; time relative to it, in both halves of the measurement: neon, fixed")
           total = {v: [] for v in V}
           for name, f, a in programs(sys.argv[1]):
               C, S = {}, {}
@@ -136,7 +152,7 @@ jobs:
               m = {v: [np.median(t) for t in T[v]] for v in V}
               q = {v: [m[v][h] / m["sve"][h] for h in (0, 1)] for v in V}
               for v in V: total[v].append(math.sqrt(q[v][0] * q[v][1]))
-              print(f"{name[:40]:40} {1e3 * m['sve'][0]:9.3f} {'S' if S['sve'] else '-'}{'S' if S['width'] else '-'}{'S' if S['neon'] else '-'}  {q['width'][0]:.2f} {q['width'][1]:.2f}  {q['neon'][0]:.2f} {q['neon'][1]:.2f}", flush=True)
+              print(f"{name[:40]:40} {1e3 * m['sve'][0]:9.3f} {''.join('S' if S[v] else '-' for v in V)}  " + "  ".join(f"{q[v][0]:.2f} {q[v][1]:.2f}" for v in V[1:]), flush=True)
           print("geometric mean:", {v: round(math.exp(np.mean(np.log(total[v]))), 3) for v in V})
           EOF
           python registers.py ${{ matrix.suite }} 2> errors.txt | tee speed.txt || true
@@ -151,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        setting: [width, neon]
+        setting: [fixed]
     env:
       SETTING: ${{ matrix.setting }}
       PYTHONPATH: .
@@ -171,18 +187,31 @@ jobs:
           python -m pip install --no-index --no-deps --find-links dist jax-llvm
           python -m pip install jax-llvm jax --group test
           cat > setting.py <<'EOF'
-          """Settings for SIMD registers of ARM: sve (what LLVM chooses), width (128 bits are known), neon (no SVE).  Also a plugin of pytest."""
+          """Settings for SIMD registers of ARM: sve (what LLVM chooses), neon (no SVE), fixed (SVE instructions, but registers of a fixed
+          width in loops).  Also a plugin of pytest."""
           import os, platform, re
           from jax_llvm.compiler import machine_code as mc
           seen = []
           _processor, _optimize = mc._processor, mc.optimize
+          BRANCH = re.compile(r"^(  br i1 %\S+, label %(\S+), label %\S+?)(, !llvm\.loop (!\d+))?$", re.M)
+          def fixed_width(text):
+              """Adds an option to every loop."""
+              extra, changed, defined = [], set(), set()
+              def add(match):
+                  branch, target, _, node = match.groups()
+                  if node: changed.add(node); return match[0]
+                  if f"\n{target}:" not in text[:match.start()]: return match[0]  # not a loop
+                  name = f"!{900_000 + len(extra)}"; extra.append(f"{name} = distinct !{{{name}, !899999}}"); return f"{branch}, !llvm.loop {name}"
+              text = BRANCH.sub(add, text)
+              for node in changed:
+                  text, count = re.subn(rf"^({node} = distinct !\{{.*)\}}$", r"\1, !899999}", text, flags=re.M); assert count == 1, node
+              return "\n".join([text, *extra, '!899999 = !{!"llvm.loop.vectorize.scalable.enable", i1 false}', ""])
           def use(name):
               processor = dict(_processor())
               if name == "neon" and platform.machine() == "aarch64": processor["features"] += ",-sve"
               mc._processor = lambda: processor
               def optimize(text):
-                  if name == "width": text = re.sub(r' alignstack\(16\) "prefer', ' vscale_range(1,1) alignstack(16) "prefer', text)
-                  module = _optimize(text); seen.append("vscale x" in str(module)); return module
+                  module = _optimize(fixed_width(text) if name == "fixed" else text); seen.append("vscale x" in str(module)); return module
               mc.optimize = optimize
           if os.environ.get("SETTING"): use(os.environ["SETTING"])
           EOF
