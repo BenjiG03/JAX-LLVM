@@ -109,7 +109,7 @@ jobs:
           I = install(); repair, glibc = m.loses_sign_of_zero, n._vector_math_library
           V = {"before": (lambda *_: False, glibc), "after": (repair, glibc), "SLEEF": (repair, lambda: None)}
           print("nanoseconds per number, one thread, best (after/before: best, median)")
-          for name in ("log1p", "expm1", "sin", "tan"):
+          for name in ("log1p", "expm1", "sin", "tan", "arctan"):
               for dtype in (np.float64, np.float32):
                   x = jnp.asarray(np.random.default_rng(0).uniform(-0.9, 3, 50_000).astype(dtype)); C = {}
                   for v, (loses, library) in V.items():
