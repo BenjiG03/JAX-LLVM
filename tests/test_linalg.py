@@ -474,7 +474,8 @@ def test_reflections_of_several_matrices(rows, columns, dtype, every_layout_chan
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_several_matrices_with_unusual_columns(dtype, every_layout_changed):
     """Neighboring matrices need different treatment."""
-    compare_with_registers(reflections, with_unusual_columns(dtype) / 2)
+    matrix = with_unusual_columns(dtype) / 2
+    compare_with_registers(reflections, np.concatenate([matrix, matrix[::-1]]))  # enough for registers of 64 bytes
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])

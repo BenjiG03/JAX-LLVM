@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from comparison import assert_trees_match, jit, jit_with_xla
 from jax import lax
+from jax._src import dispatch
 from jax.experimental import layout
 from jax.sharding import AbstractMesh, AxisType, NamedSharding
 from jax.sharding import PartitionSpec as P
@@ -263,6 +264,7 @@ def test_callbacks(place):
             with pytest.raises(Exception, match="too large"):
                 compiled(np.where(np.arange(64) == 33, 100.0, VECTOR)).block_until_ready()
             np.testing.assert_allclose(compiled(VECTOR), sines + sines.sum(), rtol=1e-12)
+    dispatch.runtime_tokens.clear()  # otherwise, the next test that calls jax.effects_barrier receives the errors, too
 
 
 def test_unsupported_communication():

@@ -164,7 +164,7 @@ class DimensionRule:
 
 
 def _indexed_dimensions(operation, name: str, arrays: list[list[list[str]]]) -> list[list[str]]:
-    """Factors of those dimensions that XLA only splits by adapting the indices to each part of the array."""
+    """Factors of dimensions that XLA only splits by adapting the indices or the padding to each part of the array."""
     if name == "stablehlo.scatter":
         numbers = reader.dimension_numbers(operation, "scatter_dimension_numbers")
         indexed = numbers.get("scatter_dims_to_operand_dims", [])
@@ -174,6 +174,13 @@ def _indexed_dimensions(operation, name: str, arrays: list[list[list[str]]]) -> 
     if name == "stablehlo.dynamic_update_slice":
         array, update, *_ = arrays
         return [factors for factors, factors_of_update in zip(array, update) if factors != factors_of_update]
+    if name == "stablehlo.pad":
+        # Before version 0.12 of jaxlib, rules do not mention dimensions that are cropped and padded by the same amount.
+        low, high, gaps = (
+            reader.integer_list(reader.attribute_text(operation, attribute))
+            for attribute in ("edge_padding_low", "edge_padding_high", "interior_padding")
+        )
+        return [factors for factors, *padding in zip(arrays[0], low, high, gaps) if any(padding)]
     return []
 
 

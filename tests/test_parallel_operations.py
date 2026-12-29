@@ -128,7 +128,7 @@ def test_methods_for_convolutions(name, monkeypatch):
         for (program, arguments), result in zip(programs, expected):
             assert_trees_match(jit(program)(*arguments), result, 1e-9)
         number += 1
-    assert number > 10
+    assert number >= 8  # for "strides" and registers of 64 bytes; there are more methods for smaller registers
 
 
 def test_convolutions_with_the_registers_of_other_processors(other_processor):

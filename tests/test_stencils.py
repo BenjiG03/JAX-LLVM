@@ -1,11 +1,15 @@
 """Programs that read neighboring elements across the ends of arrays, or from several arrays one after the other."""
 
+import re
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from comparison import assert_matches_jax, compare_repeatedly, compile_only, interceptor
 from jax import lax
+
+from jax_llvm.compiler.dimensions import DimensionRule
 
 RANDOM = np.random.default_rng(0)
 
@@ -150,6 +154,16 @@ def test_padding(name, shape):
     assert_matches_jax(lambda x: (pad(x), jnp.sin(pad(x)) + pad(2 * x), pad(x).sum(0), pad(x).max(-1)), x)
     assert_matches_jax(jax.grad(lambda x: jnp.sum(jnp.cos(pad(x)) ** 2)), x)
     assert_matches_jax(lambda x: pad(jnp.swapaxes(x, 0, 1)).reshape(-1)[3:] - 1, x)
+
+
+def test_padding_with_the_rules_of_older_versions(monkeypatch, parallelize_all):
+    """Before version 0.12 of jaxlib, Shardy did not mention dimensions that are cropped and padded by the same amount."""
+    parse = DimensionRule.parse
+    monkeypatch.setattr(DimensionRule, "parse", lambda text: parse(re.sub(r" permutation=\{.*?\}", "", text)))
+    x = RANDOM.normal(size=(33, 9, 34))
+    for padding in PADDINGS.values():
+        pad = lambda x: lax.pad(x, 1.5, padding)
+        compare_repeatedly(lambda x: (pad(x), jnp.sin(pad(x)) + pad(2 * x), pad(x).sum(0), pad(x).max(-1)), x)
 
 
 def differences(x):
