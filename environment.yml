@@ -1,0 +1,22 @@
+# Environment for work on JAX-LLVM.  Only its tests with JAX-FEM, the race detection and the comparison with Rust need
+# packages that pip cannot install.
+#   micromamba create --prefix .venv --file environment.yml
+#   .venv/bin/python -m pip install --editable . --group test --group lint --group benchmark
+name: jax-llvm
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  # ThreadSanitizer for pytest --detect-races
+  - libsanitizer
+  # For the comparison with Rust in benchmarks/run_shooting.py
+  - rust
+  # For tests/test_jax_fem.py; JAX-FEM imports petsc4py and gmsh even if they are not used
+  - fenics-basix
+  - meshio
+  - petsc4py
+  - python-gmsh
+  - pip:
+      - jax-fem
+      - pyfiglet

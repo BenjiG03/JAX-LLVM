@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    name: Publish on PyPI
+    needs: test
+    # A maintainer has to set this variable of the repository first.
+    if: vars.PUBLISH_TO_PYPI == 'true'
+    runs-on: ubuntu-24.04
+    environment: pypi  # can demand the approval of a maintainer for every release
+    permissions:
+      id-token: write  # PyPI recognizes this workflow, so that no password is necessary
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Compare the version with the tag
+        run: ls "dist/jax_llvm-${GITHUB_REF_NAME#v}.tar.gz"
+      - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b  # v1.14.3

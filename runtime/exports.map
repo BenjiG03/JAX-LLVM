@@ -1,0 +1,5 @@
+# Linker script: other libraries in the same process must not see anything else.
+{
+  global: jax_llvm_*;
+  local: *;
+};

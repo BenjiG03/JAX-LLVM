@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/prefix-dev/recipe-format/main/schema.json
+#
+# The recipe for conda-forge.  Every release needs the hash of its source distribution.  conda-forge has no jaxlib for
+# Windows, whose users have to install the wheel.
+schema_version: 1
+
+context:
+  version: "0.0.1"
+
+package:
+  name: jax-llvm
+  version: ${{ version }}
+
+source:
+  url: https://pypi.org/packages/source/j/jax-llvm/jax_llvm-${{ version }}.tar.gz
+  sha256: 0000000000000000000000000000000000000000000000000000000000000000
+
+build:
+  number: 0
+  skip: not linux
+  script: ${{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vv
+  python:
+    version_independent: true
+
+requirements:
+  build:
+    - ${{ stdlib("c") }}
+    - ${{ compiler("c") }}
+    - ${{ compiler("cxx") }}
+    - cmake >=3.28
+    - ninja
+  host:
+    - python ${{ python_min }}.*
+    - pip
+    - scikit-build-core >=0.10
+    - sleef >=3.9
+  run:  # as in pyproject.toml
+    - python >=${{ python_min }}
+    - jax >=0.10.0
+    - jaxlib >=0.10.0
+    - llvmlite >=0.50
+    - ml_dtypes
+    - numpy >=2.2
+    - psutil
+    - pydantic >=2
+    - pydantic-settings >=2
+    - scipy >=1.14
+
+tests:
+  - python:
+      imports: jax_llvm
+      pip_check: true
+  - requirements:
+      run:
+        - pytest
+        - pytest-xdist
+    files:
+      source:
+        - pyproject.toml
+        - tests/
+    script: python -m pytest --numprocesses auto tests/test_lax.py tests/test_linalg.py tests/test_switching.py
+
+about:
+  homepage: https://pypi.org/project/jax-llvm/
+  summary: Compiles the programs of JAX for CPUs with LLVM and divides their loops among threads
+  license: Apache-2.0
+  license_file: LICENSE

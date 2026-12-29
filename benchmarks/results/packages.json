@@ -1,0 +1,252 @@
+{
+  "JAX-Fluids: shock tube, 1000 cells": {
+    "jax": {
+      "first_call": 0.5591712970053777,
+      "best": 0.0005543670122278854,
+      "median": 0.0006636409962084144,
+      "busy_cores": 1.4079584326303023,
+      "cores_of_others": 0.7105713585219748,
+      "peak_memory": 448.8671875
+    },
+    "one thread": {
+      "first_call": 2.3300454060081393,
+      "best": 0.00025003700284287333,
+      "median": 0.00025818200083449483,
+      "busy_cores": 0.9977867404885109,
+      "cores_of_others": 3.859925180023926
+    },
+    "jax-llvm": {
+      "first_call": 0.8903077959985239,
+      "best": 8.76929989317432e-05,
+      "median": 0.00010327300697099417,
+      "busy_cores": 14.268502568549966,
+      "cores_of_others": 0.2504571772375854,
+      "peak_memory": 466.875
+    }
+  },
+  "JAX-Fluids: explosion, 256 x 256 cells": {
+    "jax": {
+      "first_call": 1.3546330190001754,
+      "best": 0.09090934597770683,
+      "median": 0.1205150950117968,
+      "busy_cores": 8.980360894536398,
+      "cores_of_others": 0,
+      "peak_memory": 698.58984375
+    },
+    "one thread": {
+      "first_call": 5.897288444000878,
+      "best": 0.02213744100299664,
+      "median": 0.02221359401301015,
+      "busy_cores": 1.0024981218624285,
+      "cores_of_others": 0.008749456015255452
+    },
+    "jax-llvm": {
+      "first_call": 2.503643574003945,
+      "best": 0.0034010780073003843,
+      "median": 0.003500983992125839,
+      "busy_cores": 15.631047130915983,
+      "cores_of_others": 0.08283144140558107,
+      "peak_memory": 615.33984375
+    }
+  },
+  "JAX-Fluids: vortices, 64 x 64 x 64 cells": {
+    "jax": {
+      "first_call": 3.4231639509962406,
+      "best": 0.8638893010065658,
+      "median": 0.923349236996728,
+      "busy_cores": 12.587644497278546,
+      "cores_of_others": 0.05633586068564256,
+      "peak_memory": 1669.66796875
+    },
+    "one thread": {
+      "first_call": 24.863878707008553,
+      "best": 0.1858319169987226,
+      "median": 0.18649667099816725,
+      "busy_cores": 1.0005830856478386,
+      "cores_of_others": 0.013714075255498503
+    },
+    "jax-llvm": {
+      "first_call": 8.190831469997647,
+      "best": 0.048786258994368836,
+      "median": 0.05327016400406137,
+      "busy_cores": 15.155276302392117,
+      "cores_of_others": 0,
+      "peak_memory": 1025.875
+    }
+  },
+  "NumPyro: regression, 4 chains": {
+    "jax": {
+      "first_call": 1.9433308229927206,
+      "best": 0.09839454299071804,
+      "median": 0.1001034979999531,
+      "busy_cores": 1.0052521405734174,
+      "cores_of_others": 0,
+      "peak_memory": 445.0546875
+    },
+    "one thread": {
+      "first_call": 3.3628652119950857,
+      "best": 0.060098048008512706,
+      "median": 0.06014666899864096,
+      "busy_cores": 1.0004291215062004,
+      "cores_of_others": 0.02872294878899484
+    },
+    "jax-llvm": {
+      "first_call": 2.737867887990433,
+      "best": 0.019387720996746793,
+      "median": 0.01944550899497699,
+      "busy_cores": 8.052796577408028,
+      "cores_of_others": 0.004970062391594254,
+      "peak_memory": 416.38671875
+    }
+  },
+  "BlackJAX: 100 chains": {
+    "jax": {
+      "first_call": 1.6702257380093215,
+      "best": 0.09676436199515592,
+      "median": 0.09703695800271817,
+      "busy_cores": 1.003306572505256,
+      "cores_of_others": 0.010314332069377263,
+      "peak_memory": 438.13671875
+    },
+    "one thread": {
+      "first_call": 1.8488498149963561,
+      "best": 0.043865446001291275,
+      "median": 0.044072664008126594,
+      "busy_cores": 1.000772796259179,
+      "cores_of_others": 0.4168829048148319
+    },
+    "jax-llvm": {
+      "first_call": 1.7234787689958466,
+      "best": 0.007212582990177907,
+      "median": 0.007469242002116516,
+      "busy_cores": 12.64517296985149,
+      "cores_of_others": 0.31589961293153834,
+      "peak_memory": 395.984375
+    }
+  },
+  "Flax and Optax: convolutional network": {
+    "jax": {
+      "first_call": 0.23372874099004548,
+      "best": 0.002839439985109493,
+      "median": 0.0033640209876466542,
+      "busy_cores": 7.712742224033961,
+      "cores_of_others": 0,
+      "peak_memory": 468.26171875
+    },
+    "one thread": {
+      "first_call": 0.7568036820011912,
+      "best": 0.004210965009406209,
+      "median": 0.004471823005587794,
+      "busy_cores": 1.0156835580759003,
+      "cores_of_others": 0.5364441557264568
+    },
+    "jax-llvm": {
+      "first_call": 0.5013655450020451,
+      "best": 0.0012398589897202328,
+      "median": 0.0013073449954390526,
+      "busy_cores": 14.64824627774854,
+      "cores_of_others": 0.042587082949427923,
+      "peak_memory": 401.453125
+    }
+  },
+  "MuJoCo MJX: 128 humanoids": {
+    "jax": {
+      "first_call": 4.602229928001179,
+      "best": 0.004564091999782249,
+      "median": 0.007540783990407363,
+      "busy_cores": 2.761015524125632,
+      "cores_of_others": 0,
+      "peak_memory": 649.03515625
+    },
+    "one thread": {
+      "first_call": 15.529580667003756,
+      "best": 0.0022341180010698736,
+      "median": 0.0022712880017934367,
+      "busy_cores": 1.0095090317187394,
+      "cores_of_others": 0
+    },
+    "jax-llvm": {
+      "first_call": 7.885430804992211,
+      "best": 0.0003616460016928613,
+      "median": 0.00039343499520327896,
+      "busy_cores": 15.070257144371025,
+      "cores_of_others": 0.00641887080595005,
+      "peak_memory": 697.75
+    }
+  },
+  "OTT: optimal transport of 1000 points": {
+    "jax": {
+      "first_call": 0.4714639339945279,
+      "best": 0.28374970199365634,
+      "median": 0.2884510309959296,
+      "busy_cores": 8.008908448714216,
+      "cores_of_others": 0.3426828948876022,
+      "peak_memory": 529.62109375
+    },
+    "one thread": {
+      "first_call": 1.3448556609946536,
+      "best": 0.7880269120068988,
+      "median": 0.7962708919949364,
+      "busy_cores": 1.000128255943504,
+      "cores_of_others": 0.0059585183224259985
+    },
+    "jax-llvm": {
+      "first_call": 0.6604575349920196,
+      "best": 0.12089258700143546,
+      "median": 0.12778293299197685,
+      "busy_cores": 15.922267705243144,
+      "cores_of_others": 0.01943380576785536,
+      "peak_memory": 443.71875
+    }
+  },
+  "tinygp: time series, gradient": {
+    "jax": {
+      "first_call": 0.3559795150067657,
+      "best": 0.02064113899541553,
+      "median": 0.030980703988461755,
+      "busy_cores": 1.0328060823988205,
+      "cores_of_others": 0.004021360212431491,
+      "peak_memory": 357.40625
+    },
+    "one thread": {
+      "first_call": 0.7786726930062287,
+      "best": 0.0011919690005015582,
+      "median": 0.0012114059936720878,
+      "busy_cores": 0.9999148872365047,
+      "cores_of_others": 0
+    },
+    "jax-llvm": {
+      "first_call": 0.4936961760104168,
+      "best": 0.0011250230018049479,
+      "median": 0.0011873189941979945,
+      "busy_cores": 9.28620371073585,
+      "cores_of_others": 0.25914536199937643,
+      "peak_memory": 355.28515625
+    }
+  },
+  "JAX MD: 4000 particles": {
+    "jax": {
+      "first_call": 0.2941913469985593,
+      "best": 0.07810206600697711,
+      "median": 0.12389957900450099,
+      "busy_cores": 3.1073467242948243,
+      "cores_of_others": 2.8631468144446672,
+      "peak_memory": 579.59375
+    },
+    "one thread": {
+      "first_call": 1.0161760619957931,
+      "best": 0.08105996399535798,
+      "median": 0.08127132900699507,
+      "busy_cores": 1.0003048420944536,
+      "cores_of_others": 0
+    },
+    "jax-llvm": {
+      "first_call": 0.9244217289960943,
+      "best": 0.013211091994890012,
+      "median": 0.013782851994619705,
+      "busy_cores": 15.506938018142018,
+      "cores_of_others": 0.03630271166337273,
+      "peak_memory": 716.9140625
+    }
+  }
+}

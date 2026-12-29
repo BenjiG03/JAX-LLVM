@@ -1,0 +1,21 @@
+# Project-local tooling and environments (see environment.yml)
+.tools/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Rust benchmark build output
+benchmarks/rust_shooting/target/
+
+# Benchmark outputs
+benchmarks/results/*.tmp
+
+# The runtime library in the source tree, see docs/development.md
+src/jax_llvm/*jax_llvm_runtime.*

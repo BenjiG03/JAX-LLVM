@@ -1,0 +1,161 @@
+name: Test
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"  # new versions of JAX may change the functions that JAX-LLVM replaces
+  workflow_dispatch:
+  workflow_call:  # by release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  style:
+    name: Style and types
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . --group lint
+      - run: ruff check
+      - run: ruff format --check
+      - run: mypy
+
+  packages:
+    name: Packages
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install --group packaging
+      - run: python packaging/build_wheels.py --output dist
+      - run: twine check --strict dist/*
+      - run: check-wheel-contents dist/*.whl
+      - name: Check that the wheels for Linux keep the promise of their names
+        run: |
+          for wheel in dist/*manylinux*.whl; do
+            auditwheel show "$wheel" | tee report.txt
+            grep -q "is consistent with" report.txt
+          done
+      - name: Describe everything that users install
+        run: |
+          python -m venv environment
+          environment/bin/pip install dist/*manylinux*x86_64.whl
+          cyclonedx-py environment environment/bin/python --output-file bill_of_materials.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: packages
+          path: dist
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: bill-of-materials
+          path: bill_of_materials.cdx.json
+          if-no-files-found: error
+
+  wheels:
+    name: ${{ matrix.system }}, Python ${{ matrix.python }}, ${{ matrix.jax }}
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        python: ["3.12", "3.15"]
+        jax: [jax]
+        include:
+          # The oldest supported version, see pyproject.toml
+          - {system: ubuntu-24.04, python: "3.12", jax: jax==0.10.0 jaxlib==0.10.0}
+    runs-on: ${{ matrix.system }}
+    steps:
+      - *checkout
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - &packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Install the wheel for this system
+        run: |
+          python -m pip install --no-index --no-deps --find-links dist jax-llvm
+          python -m pip install jax-llvm ${{ matrix.jax }} --group test
+      - run: python -m pytest --numprocesses auto
+
+  sources:
+    name: Source distribution on ${{ matrix.system }}
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, windows-2025]  # with GCC and Visual C++
+    runs-on: ${{ matrix.system }}
+    steps:
+      - *checkout
+      - *python
+      - *packages
+      - run: python -m pip install dist/*.tar.gz --group test
+      - run: python -m pytest --numprocesses auto tests/test_thread_pool.py tests/test_elementary_functions.py
+
+  conditions:
+    name: Tests with ${{ matrix.options }}
+    strategy:
+      fail-fast: false
+      matrix:
+        options: [--parallelize-all --divide-all, --batch-last, --batch-last --within vmap]
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install . --group test
+      - run: python -m pytest --numprocesses auto ${{ matrix.options }}
+
+  races:
+    name: Race detection
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install . --group test
+      - run: sudo sysctl vm.mmap_rnd_bits=28  # ThreadSanitizer of older compilers does not support other values
+      - run: python -m pytest --detect-races pool tests/races tests/test_thread_pool.py tests/test_shard_map.py
+      - run: python -m pytest --detect-races loops tests/test_loop_memory.py tests/test_parallel_loops.py
+
+  random-programs:
+    name: Random programs
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install . --group test
+      - run: >
+          python -m pytest --numprocesses auto tests/test_random_programs.py
+          --random-programs 10000 --first-program "${GITHUB_RUN_NUMBER}0000"
+
+  jax-suite:
+    name: Tests of JAX
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *python
+      - run: python -m pip install . --group jax-suite
+      - run: python tests/jax_suite/run.py --cases 3

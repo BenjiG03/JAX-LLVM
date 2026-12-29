@@ -1,0 +1,3 @@
+# The other implementations are compiled for the CPU at hand, too.
+[build]
+rustflags = ["-C", "target-cpu=native"]

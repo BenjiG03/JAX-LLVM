@@ -1,0 +1,87 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "jax-llvm"
+version = "0.0.1"
+description = "Compiles the programs of JAX for CPUs with LLVM and divides their loops among threads"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "runtime/third_party/licenses/*"]
+authors = [{ name = "The JAX-LLVM authors" }]
+keywords = ["jax", "llvm", "compiler", "stablehlo", "cpu", "parallel"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Compilers",
+    "Typing :: Typed",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "jax>=0.10.0",
+    "jaxlib>=0.10.0",
+    "llvmlite>=0.50",
+    "ml_dtypes",
+    "numpy>=2.2",
+    "psutil",
+    "pydantic>=2",
+    "pydantic-settings>=2",
+    "scipy>=1.14",
+]
+
+# JAX imports this module when it is used for the first time, and calls its function ``initialize``.
+[project.entry-points.jax_plugins]
+jax_llvm = "jax_llvm.plugin"
+
+# For work on JAX-LLVM itself: pip install --group test
+[dependency-groups]
+test = ["pytest", "pytest-xdist", "equinox", "diffrax", "lineax", "optimistix"]
+jax-suite = [  # for tests/jax_suite/run.py
+    "absl-py", "cloudpickle", "filelock", "flatbuffers", "hypothesis", "matplotlib", "mpmath", "pillow", "portpicker",
+    "pytest", "pytest-xdist",
+]
+benchmark = [  # for benchmarks/, which also need the group "test"; programs whose packages are missing are skipped
+    "blackjax", "flax", "jax-md", "jaxfluids @ git+https://github.com/tumaer/JAXFLUIDS", "mujoco-mjx", "numba",
+    "numpyro", "optax", "ott-jax", "tinygp",
+]
+lint = ["mypy", "ruff"]
+packaging = [  # for packaging/build_wheels.py and the checks of its results
+    "auditwheel", "build", "check-wheel-contents", "cyclonedx-bom", "twine", "wheel", "ziglang",
+]
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+wheel.packages = ["src/jax_llvm"]
+wheel.py-api = "py3"  # the library does not depend on Python
+sdist.include = ["runtime", "tests"]
+sdist.exclude = ["benchmarks", "docs", ".*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+
+[tool.mypy]
+files = ["src/jax_llvm"]
+check_untyped_defs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["llvmlite.*", "psutil", "scipy.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["B905", "E731"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/jax_llvm/compiler/operations/__init__.py" = ["F401"]  # importing the operations registers them
+"tests/*" = ["E501", "B023"]  # tables of test cases

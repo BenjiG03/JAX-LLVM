@@ -1,0 +1,46 @@
+# Files of JAX's tests that are not executed, by reason
+[excluded_files]
+"needs other processors" = [
+    "cloud_tpu_cluster", "cudnn_fusion", "fused_attention_stablehlo", "fused_attention_stablehlo_multigpu", "gpu_info",
+    "gpu_memory_flags", "hardware_utils", "magma_linalg", "mock_gpu", "mock_gpu_topology", "mosaic",
+    "multiprocess_gpu", "pgle", "scaled_matmul_stablehlo",
+]
+"needs modules that are not part of the package" = ["hypothesis_test_util", "state"]
+
+# Tests that fail with JAX-LLVM, by reason; a name also stands for all that begin with it
+[expected_failures]
+"inspects the text of XLA's program" = [
+    "api_test.py::APITest::test_inline_optimized_hlo",
+    "api_test.py::APITest::test_register_lowering_inline_mode",
+    "ffi_test.py::FfiTest::test_effects_hlo",
+    "lax_test.py::LaxTest::test_dce_sink_prevents_xla_dce",
+    "scheduling_groups_test.py::SchedulingGroupsTest::test_xla_metadata_call_inlineable",
+]
+"changes the program within XLA" = [
+    "xla_transform_test.py::XlaTransformTest::test_clear_transform",
+    "xla_transform_test.py::XlaTransformTest::test_sin_to_cos",
+]
+"objects of ctypes, which llvmlite uses, form reference cycles" = [
+    "core_test.py::CoreTest::test_reference_cycles",
+]
+"expects the same rounding errors from programs for several devices, which are left to XLA" = [
+    "linalg_sharding_test.py::LinalgShardingTest::test_batch_axis_sharding",
+    "linalg_sharding_test.py::LinalgShardingTest::test_non_batch_axis_sharding",
+    "partitioning_test.py::ShardMapPartitioningTest::test_remat_opt",
+    "partitioning_test.py::ShardMapPartitioningTest::test_unop",
+    "pjit_test.py::ArrayPjitTest::test_abstract_lower_real_dev_compile",
+]
+"expects the same rounding errors, although exported programs express complex functions by real ones" = [
+    "export_harnesses_multi_platform_test.py::PrimitiveTest::test_prim_logistic_shape_complex",
+]
+"rounding errors are about as large as the tolerance, depending on whether additions are fused with multiplications" = [
+    "api_test.py::APITest::test_jit_forwarding_correctness",
+    "export_harnesses_multi_platform_test.py::PrimitiveTest::test_prim_reduce_window_add_dtypes_shape_float16",
+    "lax_numpy_test.py::LaxBackedNumpyTests::testGradientNonConstant",
+    "layout_test.py::LayoutTest::test_unreduced_relayout",
+    "linalg_test.py::ScipyLinalgTest::testOrmqr",
+]
+"fails with XLA as well" = [
+    "logging_test.py::LoggingTest::test_subprocess_stderr_debug_logging",
+    "logging_test.py::LoggingTest::test_subprocess_stderr_info_logging",
+]

@@ -1,0 +1,5 @@
+# Libraries that ThreadSanitizer ignores.  It does not know how their threads wait for each other.
+called_from_lib:libjax_common.so
+called_from_lib:_mlir_libs/_mlir.so
+called_from_lib:libstdc++.so
+called_from_lib:libgcc_s.so
