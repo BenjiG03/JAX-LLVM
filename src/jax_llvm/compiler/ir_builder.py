@@ -17,7 +17,8 @@ from itertools import pairwise
 
 from ..constants import constant
 from ..element_types import ElementType
-from ..processor import has_slow_masked_stores
+from ..processor import has_avx512, has_slow_masked_stores
+from .llvm_errors import stops_vectorizer
 from .llvm_module import (
     FunctionBody,
     FunctionDefinition,
@@ -233,7 +234,9 @@ class FunctionBuilder:
             self.lines.append(f"  {next_index} = add nuw nsw i64 {index.name}, 1")
             condition = self.emit("i1", f"icmp slt i64 {next_index}, {self.index_text(trip_count)}")
             self.branch(condition, body_label, exit_label)
-            if self._loop_count == loops_before_body:  # There are no loops in the body.
+            if isinstance(trip_count, int) and stops_vectorizer(trip_count, self.lines[lines_before_body:]):
+                self.lines[-1] += self.module.loop_options(vectorize=False)
+            elif self._loop_count == loops_before_body:  # There are no loops in the body.
                 body_length = len(self.lines) - lines_before_body
                 self.lines[-1] += self._options_of_innermost_loop(trip_count, body_length, preheader)
             else:
@@ -681,6 +684,18 @@ class FunctionBuilder:
         self.call("void", "llvm.assume", [condition], "nounwind")
 
     def select(self, condition: Value, if_true: Value, if_false: Value) -> Value:
+        if if_true.type == "i1" and self.is_vectorizable and has_avx512():
+            # LLVM may change selections between truth values so that its estimates of their time contradict each
+            # other, and stop the process like in ``stops_vectorizer``, unless it recognizes logical operations.
+            match if_true.name, if_false.name:
+                case _, "false":
+                    return self.binary("and", condition, if_true)
+                case "true", _:
+                    return self.binary("or", condition, if_false)
+                case "false", _:
+                    return self.binary("and", self.binary("xor", condition, Value("i1", "true")), if_false)
+                case _, "true":
+                    return self.binary("or", self.binary("xor", condition, Value("i1", "true")), if_true)
         instruction = f"select {condition}, {if_true}, {if_false}"
         selected = self.calculate(if_true.type, instruction, condition, if_true, if_false)
         self._selections.add(selected.name)

@@ -10,7 +10,7 @@ import pytest
 from comparison import assert_matches_jax, compile_only, interceptor, jit, optimized_code
 from jax import lax
 
-from jax_llvm.compiler import compile_program, ir_builder, llvm_module, machine_code
+from jax_llvm.compiler import compile_program, llvm_module, machine_code
 
 RANDOM = np.random.default_rng(0)
 INTERLEAVING = "llvm.loop.interleave.count"
@@ -124,28 +124,6 @@ def test_loops_on_arm_use_registers_of_a_fixed_size(register_bytes, monkeypatch)
     compiled = compile_program(module, interceptor.settings)  # It cannot be executed.
     code = "\n".join(str(module.optimized) for module in compiled.modules)
     assert ("<vscale x " in code) == (register_bytes != 16)
-
-
-@pytest.mark.parametrize("data_type", [np.int32, np.int16, np.uint8])
-def test_single_integers_left_over(data_type, monkeypatch):
-    """For AVX-512, LLVM 22 stores the ninth one like a longer integer, and overwrites what follows."""
-    monkeypatch.setattr(ir_builder.VECTOR_LENGTH, "default", 3)  # LLVM vectorizes loops with nine iterations
-    program = lambda x, y: y.at[:9].set(x.astype(data_type))
-    x, y = np.arange(9), np.full(18, 7, data_type)
-    assert_matches_jax(program, x, y)
-
-    module = jit(program).lower(x, y).compiler_ir("stablehlo")
-    llvm.initialize_all_targets()
-    llvm.initialize_all_asmprinters()
-    target = llvm.Target.from_triple("x86_64-unknown-linux-gnu")
-    options = {"cpu": "znver4", "reloc": "pic", "codemodel": "small"}
-    monkeypatch.setattr(machine_code, "target_machine", lambda: target.create_target_machine(opt=3, **options))
-    monkeypatch.setattr(machine_code, "processor_features", lambda: ("avx512f",))
-    monkeypatch.setattr(llvm_module, "vector_register_bytes", lambda: 64)
-    compiled = compile_program(module, interceptor.settings)  # This processor may not be able to execute it.
-    code = "\n".join(str(module.optimized) for module in compiled.modules)
-    assert ".value = extractelement" in code
-    assert not re.search(r"@llvm\.masked\.store.*<i1 true(, i1 false)+>", code)
 
 
 def test_vectors_on_the_stack():

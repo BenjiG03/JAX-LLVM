@@ -12,8 +12,9 @@ from dataclasses import dataclass
 import llvmlite.binding as llvm
 from llvmlite.binding import ffi
 
-from ..processor import processor_features
+from ..processor import has_avx512
 from ..runtime_library import created_once
+from .llvm_errors import without_errors_for_avx512
 
 ENTRY_SYMBOL = "entry"  # the function of a program that executes it
 _HAS_JITLINK = sys.platform != "win32"  # whether llvmlite offers the newer one of LLVM's linkers
@@ -89,17 +90,12 @@ def optimize(text: str) -> llvm.ModuleRef:
     pass_builder = llvm.create_pass_builder(target_machine(), options)
     _without_lock(ffi.lib.LLVMPY_RunNewModulePassManager)(pass_builder.getModulePassManager(), module, pass_builder)
     module.verify()  # An invalid module would stop the process while machine code is generated.
-    return _with_stores_of_single_integers(module) if "avx512f" in processor_features() else module
+    return _corrected(module) if has_avx512() else module
 
 
-def _with_stores_of_single_integers(module: llvm.ModuleRef) -> llvm.ModuleRef:
-    """Do not select a single integer of a SIMD register while storing it.
-
-    For AVX-512, LLVM 22 combines this with a preceding conversion from longer integers, but then stores as many bytes
-    as the longer integer has.
-    """
+def _corrected(module: llvm.ModuleRef) -> llvm.ModuleRef:
     text = str(module)
-    corrected = _STORE_OF_INTEGERS.sub(_store_of_single_integer, text)
+    corrected = without_errors_for_avx512(text)
     if corrected == text:
         return module
     module = llvm.parse_assembly(corrected, llvm.create_context())
