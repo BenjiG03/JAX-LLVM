@@ -1,6 +1,6 @@
 name: ARM
 
-# Finds the random function in test_lax.py::test_random_structures that never ends on ARM.
+# binomial(key, n, 1.0) never ends on ARM.  Finds out which mathematical functions lose the sign of zero there.
 on:
   push:
     branches: [arm-tests]
@@ -37,7 +37,7 @@ jobs:
           if-no-files-found: error
 
   diagnosis:
-    name: Random functions
+    name: Signs of zeros
     needs: wheel
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
@@ -56,47 +56,34 @@ jobs:
         run: |
           python -m pip install --no-index --no-deps --find-links dist jax-llvm
           python -m pip install jax-llvm jax
-      - name: Every function on its own, compiled by JAX-LLVM (1) and XLA (0)
+      - name: Functions of negative zero
         run: |
-          cat > one.py <<'EOF'
-          import sys
+          cat > signs.py <<'EOF'
+          import ctypes, sys
           import jax, jax.numpy as jnp, numpy as np
+          from jax.scipy.special import erf
           jax.config.update("jax_enable_x64", True)
-          r = jax.random
-          key = r.key(5); a, b = r.split(key)
-          P = {
-              "randint": lambda: r.randint(a, (4, 3), 3, 90),
-              "permutation": lambda: (r.permutation(a, 9), r.permutation(b, jnp.arange(12.0).reshape(4, 3), axis=1, independent=True)),
-              "choice": lambda: (r.choice(a, 10, (4,), replace=False), r.choice(b, jnp.arange(5.0), (6,), p=jnp.arange(5) / 10)),
-              "categorical": lambda: r.categorical(a, jnp.log(jnp.arange(1.0, 6.0)), shape=(7,)),
-              "multivariate_normal": lambda: r.multivariate_normal(b, jnp.zeros(3), jnp.eye(3) + 0.1),
-              "dirichlet": lambda: r.dirichlet(a, jnp.arange(1.0, 4.0)),
-              "ball": lambda: r.ball(a, 3),
-              "bits": lambda: r.bits(b, (5,), jnp.uint8),
-              "orthogonal": lambda: r.orthogonal(a, 3) ** 2,
-              "normal_vmap": lambda: jax.vmap(lambda k: r.normal(k, (2,)))(r.split(key, 3)),
-              "uniform32": lambda: r.uniform(a, (3,), jnp.float32),
-              "multinomial": lambda: r.multinomial(a, 20.0, jnp.array([0.2, 0.3, 0.5])),
-              "binomial_20_0.2": lambda n=20.0, p=0.2: r.binomial(a, n, p),
-              "binomial_20_1": lambda n=20.0, p=1.0: r.binomial(a, n, p),
-              "binomial_0_1": lambda n=0.0, p=1.0: r.binomial(a, n, p),
-              "binomial_20_almost1": lambda n=20.0, p=1 - 2.0**-53: r.binomial(a, n, p),
-              "binomial_20_nan": lambda n=20.0, p=np.nan: r.binomial(a, n, p),
-          }
-          f = P[sys.argv[1]]; defaults = f.__defaults__ or ()
-          print("RESULT", [np.asarray(x).ravel()[:4].tolist() for x in jax.tree.leaves(jax.jit(f)(*map(jnp.asarray, defaults)))], flush=True)
+          from jax_llvm import native_functions
+          from jax_llvm.interception import install
+          interceptor = install()
+          F = {name: getattr(jnp, name) for name in "log1p expm1 sin tan tanh arcsin arctan sinh arcsinh arctanh cbrt".split()}
+          F |= {"erf": erf, "arctan2": lambda x: jnp.arctan2(x, 1.0)}
+          def lost():
+              found = []
+              for name, f in F.items():
+                  for dtype in (np.float64, np.float32):
+                      for size in ((), (8,)):  # a single number, and whole registers
+                          r = np.asarray(jax.jit(lambda x: f(x))(np.full(size, -0.0, dtype)))
+                          if not (np.all(r == 0) and np.all(np.signbit(r))): found.append(f"{name}-{dtype.__name__}{size}={r.ravel()[0]}")
+              return found or "none"
+          library = native_functions._vector_math_library()
+          has = [n for n in "log1p expm1 sin tan tanh asin atan sinh asinh atanh cbrt erf".split() if library and getattr(library, f"_ZGVnN2v_{n}", None)]
+          print("glibc", __import__("platform").libc_ver()[1], "| vector functions in glibc:", *has)
+          print("sign of zero lost, usual library:", lost())
+          native_functions._vector_math_library = lambda: None
+          for f in (native_functions.address, native_functions.vector_math_function): f.cache_clear()
+          print("sign of zero lost, SLEEF:", lost())
+          with interceptor.override(enabled=False): print("sign of zero lost, XLA:", lost())
           EOF
-          cat > run.sh <<'EOF'
-          result=$(JAX_LLVM=$1 JAX_LLVM_NUM_THREADS=${3:-4} JAX_LLVM_DUMP_TO=dump_$2_$1_${3:-4} timeout 40 python one.py $2 2>&1) && code=0 || code=$?
-          echo "$2 llvm=$1 threads=${3:-4} exit=$code $(echo "$result" | grep -E "RESULT|Error" | tail -n 1 | cut -c1-90)" >> results.txt
-          EOF
-          names=$(sed -n 's/^    "\([a-zA-Z0-9_.]*\)": lambda.*/\1/p' one.py)
-          for llvm in 1 0; do for name in $names; do echo "$llvm $name"; done; done | xargs -P 3 -L 1 bash run.sh
-          for name in $(grep "llvm=1 .*exit=124" results.txt | cut -d" " -f1); do bash run.sh 1 $name 1; done
-          sort results.txt
-          echo "::notice::$(sort results.txt | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
-      - name: Code of the functions that never end
-        run: |
-          for name in $(grep "llvm=1 threads=4 exit=124" results.txt | cut -d" " -f1); do
-            for file in $(ls -S dump_${name}_1_4/* | head -n 12); do echo "### $file"; head -n 700 "$file"; done
-          done
+          JAX_LLVM=1 python signs.py | tee results.txt
+          echo "::notice::$(awk '{printf "%s%%0A", $0}' results.txt)"
