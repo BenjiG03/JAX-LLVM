@@ -1,6 +1,7 @@
 """Constants with other values than usual, which come from a file."""
 
 import re
+from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
@@ -72,7 +73,7 @@ def test_invalid_files(text, message, tmp_path):
 def test_missing_file_stops_the_program():
     code = "import jax; jax.numpy.ones(3) + 1"
     result = run_python(code, is_expected_to_fail=True, JAX_LLVM="1", JAX_LLVM_PROFILE="/missing.toml")
-    assert "/missing.toml cannot be read" in result.stderr
+    assert f"{Path('/missing.toml')} cannot be read" in result.stderr
 
 
 def test_options_take_precedence(tmp_path):

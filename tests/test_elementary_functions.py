@@ -1,5 +1,6 @@
 """Mathematical functions: accuracy, special arguments, and that the position of an argument does not matter."""
 
+import decimal
 import re
 from fractions import Fraction
 
@@ -37,7 +38,12 @@ def math_library(request, monkeypatch):
 
 
 def tanh(x):
-    return np.expm1(2 * x) / (np.expm1(2 * x) + 2)
+    if np.finfo(x.dtype).eps < np.finfo(np.float64).eps:
+        return np.expm1(2 * x) / (np.expm1(2 * x) + 2)
+    # The errors of this formula would be as large as those of the tested function.
+    with decimal.localcontext(prec=60):
+        squares = [(2 * decimal.Decimal(number)).exp() for number in x.astype(np.float64).tolist()]
+        return np.array([float((square - 1) / (square + 1)) for square in squares])
 
 
 # Functions that the generated code computes itself: range of the arguments, more precise reference, greatest error in

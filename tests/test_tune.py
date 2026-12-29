@@ -2,7 +2,9 @@
 
 import math
 import re
+from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -33,6 +35,11 @@ RARELY_USED = {
     "tiles.waiting_share",
     "triangular_systems.largest_matrix_in_any_order",
 }
+# Older versions of JAX express some of the programs by other operations.
+if jax.__version_info__ < (0, 10, 2):
+    RARELY_USED.add("independent_iterations.maximum_depth")
+if jax.__version_info__ < (0, 12, 1):
+    RARELY_USED.add("foreign_calls.foreign_call_time")
 
 
 @pytest.fixture
@@ -279,7 +286,7 @@ def test_command_lists_constants():
 def test_command_explains_invalid_options():
     arguments = ["--output", "p.toml", "--include", "tiles.tile_time"]
     result = run_python(RUN, is_expected_to_fail=True, arguments=arguments, JAX_LLVM_PROFILE="/missing.toml")
-    assert "/missing.toml cannot be read" in result.stderr
+    assert f"{Path('/missing.toml')} cannot be read" in result.stderr
 
 
 @pytest.mark.parametrize(
