@@ -18,13 +18,13 @@ defaults:
 
 jobs:
   programs:
-    name: Random programs, computer ${{ matrix.computer }}
+    name: Speed, computer ${{ matrix.computer }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        computer: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -36,217 +36,52 @@ jobs:
       - name: Compare
         run: |
           set +e
-          cat > diag.py <<'EOF'
-          """python diag.py PROGRAM batch|normal VARIANT: compares a random program with XLA like the test does; run in the repository"""
-          import os, sys, random
-          os.environ |= {"JAX_LLVM": "1", "JAX_LLVM_FALLBACK": "error"}
-          sys.path.insert(0, "tests")
-          import jax, numpy as np
-          jax.config.update("jax_enable_x64", True)
-          import llvmlite.binding as llvm
-          from jax_llvm.interception import install
-          import comparison
-          comparison.interceptor = interceptor = install()
-          from comparison import jit, jit_with_xla, change_every_layout, random_constants
-          from random_programs import random_program
-          import test_random_programs as t
-          from jax_llvm import native_functions as nf, processor
-          from jax_llvm.compiler import machine_code as mc, llvm_module
-          from jax_llvm.compiler.operations import matrix_kernel, fourier_kernel
-          from jax_llvm.profiles import Profile
-          number, mode, variant = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-          if variant == "cpu": print(llvm.get_host_cpu_name(), "registers", processor.vector_register_bytes(), "avx512" if "avx512f" in processor.processor_features() else "no avx512"); sys.exit()
-          choice = random.Random(number)
-          ft = choice.choice([np.float64, np.float64, np.float32]); options = dict(choice.choice(t.SETTINGS)); change = choice.choice(t.COMPILERS)
-          if os.environ.get("LLVMOPT", "").startswith("-"): llvm.set_option("", os.environ["LLVMOPT"])
-          if os.environ.get("LLVMOPT", "").startswith("generate"):
-              _tm = mc.target_machine; _level = int(os.environ["LLVMOPT"][-1])
-              def _object_file(module):
-                  create = llvm.Target.create_target_machine; llvm.Target.create_target_machine = lambda self, **k: create(self, **(k | {"opt": _level}))
-                  try: return _tm().emit_object(module)
-                  finally: llvm.Target.create_target_machine = create
-              mc._object_file = _object_file
-          if mode == "batch": change_every_layout(); options["num_threads"] = 1
-          if change is t.change_every_layout: options["num_threads"] = 1
-          donated = (0,) if choice.random() < 0.2 else ()
-          program, args = random_program(choice.randrange, ft)
-          if choice.random() < 0.4 and "noprofile" not in variant: options["profile"] = Profile(random_constants(number))
-          if "sleef" in variant: nf._vector_math_library = lambda: None; [f.cache_clear() for f in (nf.address, nf.vector_math_function)]
-          if "avx2" in variant:
-              f = tuple(x for x in processor.processor_features() if not x.startswith("avx512"))
-              for m in (processor, nf): m.processor_features = lambda: f
-              for m in (processor, llvm_module, matrix_kernel, fourier_kernel, nf): m.vector_register_bytes = lambda: 32
-              for m in (processor, matrix_kernel): m.vector_register_count = lambda: 16
-              p = {"cpu": "x86-64-v3", "features": ""}; mc._processor = lambda: p
-          if "slp" in variant or "loop" in variant:
-              def optimize(text):
-                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
-                  options.slp_vectorization = "noslp" not in variant; options.loop_vectorization = "noloop" not in variant; options.loop_interleaving = options.loop_unrolling = True
-                  builder = llvm.create_pass_builder(mc.target_machine(), options); builder.getModulePassManager().run(module, builder); return module
-              mc.optimize = optimize
-          if variant.startswith("tm:"):  # tm:OPTIMIZE:GENERATE, each one of avx512, avx2, or features to switch off
-              base = dict(mc._processor()); triple = llvm.get_default_triple()
-              def machine(kind):
-                  q = {"cpu": "x86-64-v3", "features": ""} if kind == "avx2" else dict(base, features=base["features"] + ("" if kind == "avx512" else "".join(",-" + f for f in kind.split("+"))))
-                  return llvm.Target.from_triple(triple).create_target_machine(opt=3, reloc="pic", codemodel="small", **q)
-              _, first, second = variant.split(":")
-              def optimize(text):
-                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
-                  options.slp_vectorization = options.loop_vectorization = options.loop_interleaving = options.loop_unrolling = True
-                  builder = llvm.create_pass_builder(machine(first), options); builder.getModulePassManager().run(module, builder)
-                  if "DUMP" in os.environ:
-                      k = len(DUMPED); DUMPED.append(k); open(f"{os.environ['DUMP']}_{k}.in.ll", "w").write(text); open(f"{os.environ['DUMP']}_{k}.out.ll", "w").write(str(module))
-                  return module
-              DUMPED = []; mc.optimize = optimize; mc._object_file = lambda module: machine(second).emit_object(module)
-          if variant.startswith("cross"):  # optimized for another processor, but executed here
-              llvm.initialize_all_targets(); llvm.initialize_all_asmprinters(); cpu = variant.split(":")[1]; host = mc.target_machine
-              def optimize(text):
-                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
-                  options.slp_vectorization = options.loop_vectorization = options.loop_interleaving = options.loop_unrolling = True
-                  target = llvm.Target.from_triple(llvm.get_default_triple() + "-elf").create_target_machine(opt=3, cpu=cpu, features="", reloc="static", codemodel="large")
-                  builder = llvm.create_pass_builder(target, options); builder.getModulePassManager().run(module, builder)
-                  if "DUMP" in os.environ:
-                      k = len(DUMPED); DUMPED.append(k); open(f"{os.environ['DUMP']}_{k}.in.ll", "w").write(text); open(f"{os.environ['DUMP']}_{k}.out.ll", "w").write(str(module))
-                  return module
-              DUMPED = []; mc.optimize = optimize
-              import importlib, pkgutil, jax_llvm
-              slow = variant.endswith("slow")
-              for info in pkgutil.walk_packages(jax_llvm.__path__, "jax_llvm."):
-                  if info.name in sys.modules and hasattr(sys.modules[info.name], "has_slow_masked_stores"): sys.modules[info.name].has_slow_masked_stores = lambda: slow
-              if len(variant.split(":")) > 2 and variant.split(":")[2].isdigit():
-                  size = int(variant.split(":")[2]); llvm_module.vector_register_bytes = lambda: size
-          if "keepcrash" in variant: import keepcrash
-          if variant.startswith("small"):
-              change(setattr); import itertools; from jax._src.lax import windowed_reductions as wr; failed = []
-              if "profile" in options: print("PROFILE", {k: v for k, v in vars(options["profile"]).items()} if hasattr(options["profile"], "__dict__") else options["profile"])
-              texts = []; inner = mc.optimize
-              def optimize(text): m = inner(text); texts.append((text, str(m))); return m
-              mc.optimize = optimize; rng = np.random.default_rng(0)
-              CASES = [("full", (1, 4, 33, 7), (1, 3, 1, 4), (3, 3, 2, 2), ((0, 1), (1, 1), (0, 0), (0, 1))), ("no padding 0", (1, 4, 33, 7), (1, 3, 1, 4), (3, 3, 2, 2), ((0, 0), (1, 1), (0, 0), (0, 1))),
-                  ("dims 1-3", (4, 33, 7), (3, 1, 4), (3, 2, 2), ((1, 1), (0, 0), (0, 1))), ("no padding", (3, 33, 8), (3, 1, 4), (3, 2, 2), ((0, 0),) * 3), ("two dims", (33, 7), (1, 4), (2, 2), ((0, 0), (0, 1))),
-                  ("one dim", (7,), (4,), (2,), ((0, 1),)), ("one dim long", (67,), (4,), (2,), ((0, 1),)), ("window 3", (67,), (3,), (2,), ((0, 0),)), ("window 9", (67,), (9,), (2,), ((0, 0),)), ("3x4", (4, 7), (3, 4), (3, 2), ((1, 1), (0, 1)))]
-              for (name, shape, window, strides, padding), order, dtype in itertools.product(CASES, ("arange", "random"), (np.float64, np.float32)):
-                  a = (np.arange(np.prod(shape)) * 0.0137 + rng.integers(0, 11, np.prod(shape))).reshape(shape).astype(dtype) if order == "arange" else rng.normal(size=shape).astype(dtype)
-                  out = [(n + p + q - w) // s + 1 for n, w, s, (p, q) in zip(shape, window, strides, padding)]; b = rng.uniform(1, 2, out).astype(dtype)
-                  def f(b, a): return wr._select_and_scatter_add(b, a, jax.lax.ge_p, window, strides, padding)
-                  y = np.asarray(jit_with_xla(f)(b, a)); texts.clear()
-                  with interceptor.override(**options): x = np.asarray(jit(f)(b, a))
-                  d = int((abs(x - y) > 1e-5).sum()); print(name, order, dtype.__name__, "WRONG" if d else "ok", d, "of", x.size, flush=True)
-                  if d: failed.append((sum(len(t[1]) for t in texts), name, list(texts), x, y, a, b))
-              if "DUMPALL" in os.environ or failed:
-                  n, name, T, x, y, a, b = min(failed, key=lambda q: q[0]) if failed else (0, "last", texts, x, y, a, b)
-                  np.set_printoptions(linewidth=250, precision=4, threshold=80); print("SMALLEST", name, n); print("ours", x.ravel()[:60]); print("xla", y.ravel()[:60]); print("operand", a.ravel()[:60]); print("source", b.ravel()[:60])
-                  for k, (t1, t2) in enumerate(T): open(f"small_{k}.in.ll", "w").write(t1); open(f"small_{k}.out.ll", "w").write(t2); print("=== INPUT"); print(t1 if len(t1) < 30000 else "long"); print("=== OPTIMIZED"); print(t2 if len(t2) < 60000 else "long")
+          cat > time3.py <<'EOF'
+          """Times programs before and after the corrections for AVX-512, in turns, each in a process of its own: time3.py REPO [NAME]"""
+          import os,sys,pathlib,time,subprocess; os.environ|={"JAX_LLVM":"1","JAX_LLVM_FALLBACK":"error"}
+          NAMES="map: 1000 Diffrax solutions|vmap: 1000 Diffrax solutions|vmap: 1000 stiff Diffrax solutions|vmap: 1000 Optimistix fits|Burgers' equation, 1000 points|Diffrax, 200 gradients|ODE, Tsit5|ODE, Tsit5, gradient|ODE, Tsit5, batch of 32|ODE, Kvaerno5 (stiff)|neural ODE, gradient".split("|")
+          OWN=[f"divisions 2000x{n} {t}{e}" for n in (3,5,7,11,13,15) for t in ("int32","int64") for e in (""," and sine")]+["divisions 9x2000 int32","divisions 5x2000 int64","eigenvalues","sorted numbers"]
+          if len(sys.argv)==2:
+              for n in OWN+NAMES:
+                  r=subprocess.run([sys.executable,__file__,sys.argv[1],n],capture_output=True,text=True,timeout=300); L=[x for x in r.stdout.splitlines() if x.startswith("TIME")]
+                  print(L[-1][5:] if L else f"{n}: exit {r.returncode} {r.stderr.strip()[-150:]!r}",flush=True)
               sys.exit()
-          if variant == "reduceall":
-              import time
-              change(setattr); start = time.time(); closed = jax.make_jaxpr(program)(*args); eqns = closed.jaxpr.eqns
-              env = dict(zip(closed.jaxpr.constvars, closed.consts)) | dict(zip(closed.jaxpr.invars, args)); is_literal = lambda v: hasattr(v, "val")
-              def evaluate(q, values):
-                  out = q.primitive.bind(*values, **q.params); return list(out) if q.primitive.multiple_results else [out]
-              with interceptor.override(enabled=False):
-                  for q in eqns: env.update(zip(q.outvars, evaluate(q, [v.val if is_literal(v) else env[v] for v in q.invars])))
-              def build(kept, outs):
-                  live, used = set(outs), []
-                  for k in sorted(kept, reverse=True):
-                      if any(v in live for v in eqns[k].outvars): used.insert(0, k); live.update(v for v in eqns[k].invars if not is_literal(v))
-                  made = {v for k in used for v in eqns[k].outvars}; need = [v for v in dict.fromkeys([v for k in used for v in eqns[k].invars if not is_literal(v)] + list(outs)) if v not in made]
-                  def function(*values):
-                      e = dict(zip(need, values))
-                      for k in used: e.update(zip(eqns[k].outvars, evaluate(eqns[k], [v.val if is_literal(v) else e[v] for v in eqns[k].invars])))
-                      return [e[v] for v in outs]
-                  return function, [env[v] for v in need], used
-              def results(kept, outs):
-                  function, values, used = build(kept, outs); y = [np.asarray(x) for x in jit_with_xla(function)(*values)]
-                  with interceptor.override(**options): x = [np.asarray(x) for x in jit(function)(*values)]
-                  return x, y
-              def fails(kept, outs):
-                  try: x, y = results(kept, outs)
-                  except Exception as error: return False
-                  return any((t.differences(a, b) > 1e-6 * (1 + np.max(np.abs(b[np.isfinite(b)]), initial=0))).any() if b.dtype.kind in "fc" else (a != b).any() for a, b in zip(x, y))
-              outs, kept = [v for v in dict.fromkeys(closed.jaxpr.outvars) if not is_literal(v)], list(range(len(eqns)))
-              if not fails(kept, outs): print(f"program {number} reduceall: correct"); sys.exit()
-              changed = True
-              while changed and time.time() - start < 300:
-                  changed = False
-                  for v in list(outs):
-                      if len(outs) > 1 and fails(kept, [o for o in outs if o is not v]): outs = [o for o in outs if o is not v]; changed = True
-                  for k in list(build(kept, outs)[2]):
-                      if fails([x for x in kept if x != k], outs): kept = [x for x in kept if x != k]; changed = True
-                  kept = build(kept, outs)[2]
-              function, values, _ = build(kept, outs); texts = []; inner = mc.optimize; mc.optimize = lambda text: (texts.append(text), inner(text))[1]
-              print(f"REDUCED {number}: {len(kept)} equations, {time.time() - start:.0f} s"); print(jax.make_jaxpr(function)(*values)); x, y = results(kept, outs)
-              np.set_printoptions(linewidth=250, threshold=100, precision=6)
-              for a, b in zip(x, y): w = np.argwhere(a != b); print(a.shape, a.dtype, "different", len(w), w[:12].tolist(), "OURS", a[a != b][:12], "XLA", b[a != b][:12])
-              for k, x in enumerate(values): print("ARGUMENT", k, np.asarray(x).shape, np.asarray(x).ravel()[:40])
-              for k, x in enumerate(texts): open(f"reduced_{number}_{k}.in.ll", "w").write(x)
-              print(f"program {number} reduced"); sys.exit()
-          if variant.startswith("reduce"):
-              import time
-              change(setattr); start = time.time()
-              closed = jax.make_jaxpr(program)(*args); eqns = closed.jaxpr.eqns; env = dict(zip(closed.jaxpr.constvars, closed.consts)) | dict(zip(closed.jaxpr.invars, args))
-              is_literal = lambda v: hasattr(v, "val")
-              def evaluate(equation, values):
-                  out = equation.primitive.bind(*values, **equation.params); return list(out) if equation.primitive.multiple_results else [out]
-              with interceptor.override(enabled=False):
-                  for q in eqns: env.update(zip(q.outvars, evaluate(q, [v.val if is_literal(v) else env[v] for v in q.invars])))
-              def build(kept, last):
-                  """The equations in kept; everything else that they need is an argument."""
-                  need, live = [], set(); made = {v for k in kept for v in eqns[k].outvars}
-                  for k in sorted(kept, reverse=True):
-                      if k == last or any(v in live for v in eqns[k].outvars): live.update(v for v in eqns[k].invars if not is_literal(v))
-                  for k in kept:
-                      for v in eqns[k].invars:
-                          if not is_literal(v) and v not in made and v in live and v not in need: need.append(v)
-                  used = [k for k in kept if k == last or any(v in live for v in eqns[k].outvars)]
-                  def function(*values):
-                      e = dict(zip(need, values))
-                      for k in used: e.update(zip(eqns[k].outvars, evaluate(eqns[k], [v.val if is_literal(v) else e[v] for v in eqns[k].invars])))
-                      return [e[v] for v in eqns[last].outvars if v in e and not type(v).__name__ == "DropVar"]
-                  return function, [env[v] for v in need], used
-              def fails(kept, last):
-                  function, values, used = build(kept, last)
-                  try:
-                      expected = [np.asarray(x) for x in jit_with_xla(function)(*values)]
-                      with interceptor.override(**options): actual = [np.asarray(x) for x in jit(function)(*values)]
-                  except Exception as error: return False
-                  return any((t.differences(x, y) > 1e-6 * (1 + np.max(np.abs(y[np.isfinite(y)]), initial=0))).any() if y.dtype.kind in "fc" else (x != y).any() for x, y in zip(actual, expected))
-              found = next((i for i in range(len(eqns)) if fails(range(i + 1), i)), None)
-              if found is None: print(f"program {number} reduce: no single result is wrong"); sys.exit()
-              kept = build(range(found + 1), found)[2]
-              changed = True
-              while changed and time.time() - start < 400:
-                  changed = False
-                  for k in list(kept):
-                      if k != found and k in kept and fails([x for x in kept if x != k], found): kept = build([x for x in kept if x != k], found)[2]; changed = True
-              function, values, _ = build(kept, found)
-              print(f"REDUCED {number}: {len(kept)} equations, {time.time() - start:.0f} s"); print(jax.make_jaxpr(function)(*values))
-              expected = [np.asarray(x) for x in jit_with_xla(function)(*values)]; texts = []; inner = mc.optimize
-              mc.optimize = lambda text: (texts.append(text), inner(text))[1]
-              with interceptor.override(**options): actual = [np.asarray(x) for x in jit(lambda *a: function(*a))(*values)]
-              np.set_printoptions(linewidth=250, threshold=200, precision=6)
-              for x, y in zip(actual, expected): print("OURS", x, "XLA", y, sep="\n")
-              for k, x in enumerate(values): print("ARGUMENT", k, np.asarray(x))
-              for k, x in enumerate(texts): open(f"reduced_{number}_{k}.in.ll", "w").write(x)
-              np.savez(f"reduced_{number}.npz", *values); print(f"program {number} reduced"); sys.exit()
-          e = [np.asarray(x) for x in jit_with_xla(program)(*args)]
-          with interceptor.override(**options):
-              change(setattr); compiled = jit(program, donate_argnums=donated); runs = [[np.asarray(x) for x in compiled(*[x.copy() for x in args])] for _ in range(2)]
-          tol = 1e-6 if ft == np.float64 else 2e-2; text = []
-          for r, a in enumerate(runs):
-              for i, (x, y) in enumerate(zip(a, e)):
-                  size = np.max(np.abs(y[np.isfinite(y)]), initial=0) if y.dtype.kind in "fc" else 0; w = t.differences(x, y) > tol * (1 + size)
-                  if w.any(): text.append(f"run {r} result {i} {y.dtype}{y.shape} wrong {int(w.sum())} at {[tuple(map(int, k)) for k in np.argwhere(w)[:6]]} ours {x[w][:6]} xla {y[w][:6]}")
-          print(f"program {number} {mode} {variant:12} {'profile' if 'profile' in options else ''} {change.__name__}:", " | ".join(text) or "correct")
+          R=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(R/"benchmarks"),str(R/"benchmarks/suites")]
+          import jax, numpy as np, jax.numpy as jnp; from jax import lax; jax.config.update("jax_enable_x64",True)
+          from jax_llvm.interception import install; I=install()
+          from jax_llvm.compiler import ir_builder as ib, llvm_errors as le
+          name=sys.argv[2]; B=ib.FunctionBuilder; new=B.select; loops=ib.stops_vectorizer; signs=le._with_copied_signs
+          def old(self,c,x,y):
+              r=self.calculate(x.type,f"select {c}, {x}, {y}",c,x,y); self._selections.add(r.name); return r
+          rng=np.random.default_rng(0)
+          if name.startswith("divisions"):
+              _,n,t,*e=name.split(); s=tuple(map(int,n.split("x"))); T=getattr(np,t); a=[rng.integers(-10**6,10**6,s).astype(T),rng.integers(2,99,s[-1]).astype(T),rng.integers(2,99,s[-1]).astype(T)]
+              f=(lambda x,y,z: jnp.sin(x*0.3)+lax.rem(lax.div(x,jnp.broadcast_to(y,x.shape)),jnp.broadcast_to(z,x.shape))) if e else (lambda x,y,z: lax.rem(lax.div(x,jnp.broadcast_to(y,x.shape)),jnp.broadcast_to(z,x.shape)))
+          elif name=="eigenvalues": a=[rng.normal(size=(40,5,5))]; f=lambda x: jnp.sort_complex(jnp.linalg.eigvals(x))
+          elif name=="sorted numbers": a=[rng.normal(size=(200,5))+1j*rng.normal(size=(200,5))]; f=jnp.sort_complex
+          else:
+              import measure
+              f,a=next((f,a) for s in ("loops","scientific","small") for n,f,a in measure.programs(s) if n==name); f=f.__wrapped__ if hasattr(f,"lower") and hasattr(f,"__wrapped__") else f
+          a=[jax.tree.map(jnp.asarray,x) for x in a]; C={}
+          from jax_llvm.compiler import compile_program, machine_code as mc
+          def marked(): return sum(t.count(', !llvm.loop') and t.count('"llvm.loop.vectorize.enable"') for t in compile_program(jax.jit(lambda *x: f(*x)).lower(*a).compiler_ir("stablehlo"),I.settings).llvm_texts)
+          for v in ("before","again","after"):
+              ok=v=="after"; B.select=new if ok else old; ib.stops_vectorizer=loops if ok else (lambda *a: False); le._with_copied_signs=signs if ok else (lambda f,d: f)
+              with I.override(num_threads=1): g=jax.jit(lambda *x: f(*x)); jax.block_until_ready(g(*a)); C[v]=g
+          T={v:[] for v in C}; start=time.perf_counter(); i=0
+          while time.perf_counter()-start<4 or i<6:
+              for v in (list(C) if i%2 else list(C)[::-1]):
+                  k=max(1,int(0.002/(min(T[v]) if T[v] else 0.002))); t=time.perf_counter()
+                  for _ in range(k): jax.block_until_ready(C[v](*a))
+                  T[v].append((time.perf_counter()-t)/k)
+              i+=1
+          q=lambda v,p: float(np.quantile(T[v],p))
+          print(f"TIME {name} [{marked()} loops not vectorized]: {q('before',.5)*1e6:.1f} us, after/before {q('after',.25)/q('before',.25):.3f} (min {min(T['after'])/min(T['before']):.3f}), again/before {q('again',.25)/q('before',.25):.3f}")
           EOF
-          python diag.py 0 normal cpu > results.txt
-          if grep -q "no avx512" results.txt; then echo "::notice::$(cat results.txt)"; exit 0; fi
-          for program in "12 batch" "25079 normal" "29725 normal" "21962 normal"; do python diag.py $program base 2>&1 | tail -n 1 | cut -c1-300; done >> results.txt
-          python -m pytest -q --tb=line tests/test_avx512.py 2>&1 | tail -n 3 >> results.txt
-          python -m pytest -q --tb=short -n auto --first-program $((200000 + ${{ matrix.computer }} * 10000)) --random-programs 1500 tests/test_random_programs.py > random.txt 2>&1
-          python -m pytest -q --tb=short -n auto --batch-last --first-program $((400000 + ${{ matrix.computer }} * 10000)) --random-programs 500 tests/test_random_programs.py >> random.txt 2>&1
-          grep "^FAILED\|passed\|failed\|crashed" random.txt | cut -c1-250 | head -n 30 >> results.txt
+          python -c "
+          import llvmlite.binding as l; from jax_llvm.processor import has_avx512, vector_register_bytes
+          print(l.get_host_cpu_name(), vector_register_bytes(), 'avx512' if has_avx512() else 'none')" > results.txt
+          if grep -q none results.txt; then echo "::notice::$(cat results.txt)"; exit 0; fi
+          python time3.py . >> results.txt 2>&1
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
-      - name: Code
-        run: |
-          cat results.txt; if [ -f random.txt ]; then cut -c1-300 random.txt | tail -n 300; fi
+          cat results.txt
