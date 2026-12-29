@@ -1,6 +1,6 @@
 name: ARM
 
-# Compares settings for the SIMD registers of ARM processors: SVE, NEON only, and registers of a fixed width with instructions of SVE.
+# Compares settings for the SIMD registers of ARM processors: SVE, and registers of a fixed size, of which loops use four, two or as many as LLVM likes.
 on:
   push:
     branches: [arm-tests]
@@ -29,7 +29,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --group packaging
-      - run: python packaging/build_wheels.py --output dist manylinux_2_27_aarch64
+      - run: python packaging/build_wheels.py --output dist manylinux_2_27_aarch64 manylinux_2_27_x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: packages
@@ -70,33 +70,19 @@ jobs:
           python -m pip install --no-index --no-deps --find-links dist jax-llvm
           python -m pip install jax-llvm jax --group test
           cat > setting.py <<'EOF'
-          """Settings for SIMD registers of ARM: sve (what LLVM chooses), neon (no SVE), fixed (SVE instructions, but registers of a fixed
-          width in loops).  Also a plugin of pytest."""
-          import os, platform, re
-          from jax_llvm.compiler import machine_code as mc
+          """Settings for SIMD registers of ARM: sve (as before), four (fixed size, four registers for each value in short loops), two, and
+          free (LLVM decides on the number)."""
+          import os, platform
+          from jax_llvm.compiler import llvm_module as lm, machine_code as mc
           seen = []
-          _processor, _optimize = mc._processor, mc.optimize
-          BRANCH = re.compile(r"^(  br i1 %\S+, label %(\S+), label %\S+?)(, !llvm\.loop (!\d+))?$", re.M)
-          def fixed_width(text):
-              """Adds an option to every loop."""
-              extra, changed, defined = [], set(), set()
-              def add(match):
-                  branch, target, _, node = match.groups()
-                  if node: changed.add(node); return match[0]
-                  if f"\n{target}:" not in text[:match.start()]: return match[0]  # not a loop
-                  name = f"!{900_000 + len(extra)}"; extra.append(f"{name} = distinct !{{{name}, !899999}}"); return f"{branch}, !llvm.loop {name}"
-              text = BRANCH.sub(add, text)
-              for node in changed:
-                  text, count = re.subn(rf"^({node} = distinct !\{{.*)\}}$", r"\1, !899999}", text, flags=re.M); assert count == 1, node
-              return "\n".join([text, *extra, '!899999 = !{!"llvm.loop.vectorize.scalable.enable", i1 false}', ""])
+          _size, _optimize, _four = lm.scalable_register_bytes, mc.optimize, lm._METADATA["!7"]
+          def optimize(text):
+              module = _optimize(text); seen.append("vscale x" in str(module)); return module
           def use(name):
-              processor = dict(_processor())
-              if name == "neon" and platform.machine() == "aarch64": processor["features"] += ",-sve"
-              mc._processor = lambda: processor
-              def optimize(text):
-                  module = _optimize(fixed_width(text) if name == "fixed" else text); seen.append("vscale x" in str(module)); return module
+              lm.scalable_register_bytes = (lambda: 0) if name == "sve" else _size
+              lm._METADATA["!7"] = _four.replace("i32 4", "i32 2") if name == "two" else _four
+              lm._INTERLEAVE = [] if name == "free" else ["!7"]
               mc.optimize = optimize
-          if os.environ.get("SETTING"): use(os.environ["SETTING"])
           EOF
       - name: Speed
         run: |
@@ -110,7 +96,7 @@ jobs:
           from jax_llvm import processor
           from jax_llvm.interception import install
           import setting
-          install(); V = ("sve", "neon", "fixed"); R = np.random.default_rng(0)
+          install(); V = ("sve", "four", "two", "free"); R = np.random.default_rng(0)
           def micro():
               r = lambda *s, d=np.float64: jnp.asarray(R.normal(size=s).astype(d))
               outer = lambda x: lax.fori_loop(0, x.size, lambda i, y: lax.fori_loop(0, x.size, lambda j, y: y.at[i, j].set(x[i] * x[j]), y), jnp.zeros((x.size, x.size)))
@@ -132,7 +118,7 @@ jobs:
                   return load_programs(None)
               import measure
               return measure.programs(suite)
-          print(sys.argv[1], processor.name(), "sve" in processor.processor_features(), "threads", os.environ.get("JAX_LLVM_NUM_THREADS"), "| ms with sve; time relative to it, in both halves of the measurement: neon, fixed")
+          print(sys.argv[1], processor.name(), "sve" in processor.processor_features(), "threads", os.environ.get("JAX_LLVM_NUM_THREADS"), "| ms with sve; time relative to it, in both halves of the measurement: four, two, free", processor.scalable_register_bytes())
           total = {v: [] for v in V}
           for name, f, a in programs(sys.argv[1]):
               C, S = {}, {}
@@ -160,17 +146,10 @@ jobs:
           echo "::notice::$(sed 's/%/%25/g' speed.txt | awk '{printf "%s%%0A", $0}')"
 
   tests:
-    name: All tests with ${{ matrix.setting }}
+    name: All tests on ARM
     needs: wheel
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        setting: [fixed]
-    env:
-      SETTING: ${{ matrix.setting }}
-      PYTHONPATH: .
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -187,37 +166,94 @@ jobs:
           python -m pip install --no-index --no-deps --find-links dist jax-llvm
           python -m pip install jax-llvm jax --group test
           cat > setting.py <<'EOF'
-          """Settings for SIMD registers of ARM: sve (what LLVM chooses), neon (no SVE), fixed (SVE instructions, but registers of a fixed
-          width in loops).  Also a plugin of pytest."""
-          import os, platform, re
-          from jax_llvm.compiler import machine_code as mc
+          """Settings for SIMD registers of ARM: sve (as before), four (fixed size, four registers for each value in short loops), two, and
+          free (LLVM decides on the number)."""
+          import os, platform
+          from jax_llvm.compiler import llvm_module as lm, machine_code as mc
           seen = []
-          _processor, _optimize = mc._processor, mc.optimize
-          BRANCH = re.compile(r"^(  br i1 %\S+, label %(\S+), label %\S+?)(, !llvm\.loop (!\d+))?$", re.M)
-          def fixed_width(text):
-              """Adds an option to every loop."""
-              extra, changed, defined = [], set(), set()
-              def add(match):
-                  branch, target, _, node = match.groups()
-                  if node: changed.add(node); return match[0]
-                  if f"\n{target}:" not in text[:match.start()]: return match[0]  # not a loop
-                  name = f"!{900_000 + len(extra)}"; extra.append(f"{name} = distinct !{{{name}, !899999}}"); return f"{branch}, !llvm.loop {name}"
-              text = BRANCH.sub(add, text)
-              for node in changed:
-                  text, count = re.subn(rf"^({node} = distinct !\{{.*)\}}$", r"\1, !899999}", text, flags=re.M); assert count == 1, node
-              return "\n".join([text, *extra, '!899999 = !{!"llvm.loop.vectorize.scalable.enable", i1 false}', ""])
+          _size, _optimize, _four = lm.scalable_register_bytes, mc.optimize, lm._METADATA["!7"]
+          def optimize(text):
+              module = _optimize(text); seen.append("vscale x" in str(module)); return module
           def use(name):
-              processor = dict(_processor())
-              if name == "neon" and platform.machine() == "aarch64": processor["features"] += ",-sve"
-              mc._processor = lambda: processor
-              def optimize(text):
-                  module = _optimize(fixed_width(text) if name == "fixed" else text); seen.append("vscale x" in str(module)); return module
+              lm.scalable_register_bytes = (lambda: 0) if name == "sve" else _size
+              lm._METADATA["!7"] = _four.replace("i32 4", "i32 2") if name == "two" else _four
+              lm._INTERLEAVE = [] if name == "free" else ["!7"]
               mc.optimize = optimize
-          if os.environ.get("SETTING"): use(os.environ["SETTING"])
           EOF
-      - run: python -m pytest -p setting --numprocesses auto --verbose -o faulthandler_timeout=300 2>&1 | tee tests.log
+      - run: python -m pytest --numprocesses auto --verbose -o faulthandler_timeout=300 2>&1 | tee tests.log
       - name: Results
         if: always()
         run: |
           grep -E "^FAILED |=+ .*(passed|failed).* in " tests.log | cut -c1-180 | sort -u > results.txt
+          echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
+
+  x86:
+    name: Unchanged code on x86
+    needs: wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Compare the code with that of the previous version
+        env:
+          BASE: f50cb04
+        run: |
+          python -m pip install --no-index --no-deps --find-links dist jax-llvm
+          python -m pip install jax-llvm jax --group test
+          cat > codehash.py <<'EOF'
+          """Hashes of the LLVM code of many programs, to compare two versions of the package in separate processes."""
+          import os,sys,pathlib,hashlib,json; os.environ|={"JAX_LLVM":"1","JAX_LLVM_FALLBACK":"error"}
+          R=pathlib.Path(sys.argv[1]); sys.path[:0]=[str(pathlib.Path(__file__).parent),str(R/"benchmarks"),str(R/"benchmarks/suites")]
+          import jax, numpy as np, jax.numpy as jnp; jax.config.update("jax_enable_x64",True)
+          from jax.scipy import special
+          from jax_llvm.interception import install; I=install()
+          from jax_llvm.compiler import compile_program
+          from jax_llvm.tune.programs import load_programs
+          def functions():
+              names="log1p expm1 sin cos tan tanh sinh cosh arcsin arccos arctan arcsinh arccosh arctanh cbrt exp log log2 log10 exp2".split()
+              F={n:getattr(jnp,n) for n in names}|{"erf":special.erf,"erfc":special.erfc,"gammaln":special.gammaln,"digamma":special.digamma,"arctan2":lambda x:jnp.arctan2(x,2.0),"pow":lambda x:x**1.7,"hypot":lambda x:jnp.hypot(x,x+1),"sinc":jnp.sinc,"softplus":jax.nn.softplus}
+              for n,f in F.items():
+                  for d in (np.float16,np.float32,np.float64):
+                      for s in ((),(7,),(100_000,),(300,40)): yield f"{n} {d.__name__} {s}",f,[np.full(s,0.3,d)]
+              for d in (np.complex64,np.complex128):
+                  for n in ("sin","tan","log1p","expm1","exp"): yield f"{n} {d.__name__}",getattr(jnp,n),[np.full(50,0.3+0.1j,d)]
+              for n in ("binomial","multinomial"):
+                  k=jax.random.key(0); yield n,(lambda k:jax.random.binomial(k,20.0,1.0)) if n=="binomial" else (lambda k:jax.random.multinomial(k,20.0,jnp.array([.2,.3,.5]))),[k]
+          def programs():
+              if sys.argv[2]=="functions": yield from functions()
+              elif sys.argv[2]=="tune": yield from load_programs(None)
+              elif sys.argv[2]=="pads":
+                  import padprogs
+                  for n,(f,*a) in padprogs.P().items(): yield n,f,a
+              else:
+                  import measure; yield from measure.programs(sys.argv[2])
+          out={}
+          for n,f,a in programs():
+              try: c=compile_program((f if hasattr(f,"lower") else jax.jit(f)).lower(*a).compiler_ir("stablehlo"),I.settings)
+              except Exception as e: out[n]="ERROR "+type(e).__name__; continue
+              out[n]=hashlib.sha256("\n".join(c.llvm_texts+tuple(str(m.optimized) for m in c.modules)+c.loops).encode()).hexdigest()
+          json.dump(out,open(sys.argv[3],"w")); print(sys.argv[2],len(out),"programs,",sum(v.startswith("ERROR") for v in out.values()),"errors")
+          EOF
+          package=$(python -c "import jax_llvm; print(jax_llvm.__path__[0])")
+          for suite in functions tune loops scientific; do python codehash.py . $suite after_$suite.json & done; wait
+          for file in processor.py compiler/llvm_module.py compiler/ir_builder.py; do git show "$BASE:src/jax_llvm/$file" > "$package/$file"; done
+          ! grep -rq scalable_register_bytes "$package" --include=*.py
+          for suite in functions tune loops scientific; do python codehash.py . $suite before_$suite.json & done; wait
+          cat > compare.py <<'EOF'
+          import json
+          for suite in ("functions", "tune", "loops", "scientific"):
+              a, b = (json.load(open(f"{w}_{suite}.json")) for w in ("before", "after"))
+              print(suite, len(a), "programs, different code:", [n for n in a if a[n] != b[n]], "errors:", sum(v.startswith("ERROR") for v in a.values()))
+          EOF
+          python compare.py > results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
