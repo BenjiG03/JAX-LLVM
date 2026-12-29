@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3, 4, 5, 6, 7, 8]
+        computer: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -57,6 +57,14 @@ jobs:
           if variant == "cpu": print(llvm.get_host_cpu_name(), "registers", processor.vector_register_bytes(), "avx512" if "avx512f" in processor.processor_features() else "no avx512"); sys.exit()
           choice = random.Random(number)
           ft = choice.choice([np.float64, np.float64, np.float32]); options = dict(choice.choice(t.SETTINGS)); change = choice.choice(t.COMPILERS)
+          if os.environ.get("LLVMOPT", "").startswith("-"): llvm.set_option("", os.environ["LLVMOPT"])
+          if os.environ.get("LLVMOPT", "").startswith("generate"):
+              _tm = mc.target_machine; _level = int(os.environ["LLVMOPT"][-1])
+              def _object_file(module):
+                  create = llvm.Target.create_target_machine; llvm.Target.create_target_machine = lambda self, **k: create(self, **(k | {"opt": _level}))
+                  try: return _tm().emit_object(module)
+                  finally: llvm.Target.create_target_machine = create
+              mc._object_file = _object_file
           if mode == "batch": change_every_layout(); options["num_threads"] = 1
           if change is t.change_every_layout: options["num_threads"] = 1
           donated = (0,) if choice.random() < 0.2 else ()
@@ -286,15 +294,109 @@ jobs:
               if "-v" in sys.argv:
                   for c, x in new[vf]: print("     ", c, x[:170])
           EOF
-          python diag.py 29725 normal small > small.txt 2>&1 &
-          PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
-          python diag.py 21962 normal keepcrash > crash_21962.txt 2>&1
-          python whyrun.py $(python -c "import llvmlite.binding as l; print(l.get_host_cpu_name())") > why.txt 2>&1
-          wait
-          (grep "FILE\|last loop" why.txt; grep -c "WRONG" small.txt; grep "SMALLEST" small.txt) >> results.txt
+          cat > passes.py <<'EOF'
+          """python passes.py OUTPUT COMMAND...: executes a script without individual passes of LLVM"""
+          import subprocess, sys, os, concurrent.futures as cf
+          P = ["", "generate0", "generate1", "generate2", "-disable-x86-domain-reassignment", "-x86-cmov-converter=false", "-disable-lsr", "-enable-misched=false", "-disable-post-ra", "-disable-peephole", "-disable-machine-cse", "-disable-machine-licm",
+               "-disable-machine-sink", "-x86-early-ifcvt=false", "-disable-cgp", "-disable-copyprop", "-disable-branch-fold", "-regalloc=basic", "-disable-block-placement", "-enable-shrink-wrap=false", "-verify-machineinstrs", "-x86-disable-avoid-SFB", "-disable-early-taildup", "-disable-machine-dce"]
+          def run(o):
+              r = subprocess.run([sys.executable, *sys.argv[1:]], capture_output=True, text=True, env=os.environ | {"LLVMOPT": o}, timeout=200); return o, r.returncode, [x for x in (r.stdout + r.stderr[-300:]).splitlines() if "correct" in x or "wrong" in x or "out of order" in x or "nknown" in x or "Bad" in x or r.returncode]
+          with cf.ThreadPoolExecutor(4) as ex:
+              for o, c, lines in ex.map(run, P): print(o or "(all passes)", "exit" if c else "", c or "", " | ".join(x[:110] for x in lines[:8]), flush=True)
+          EOF
+          if grep -q "registers 64" results.txt; then
+            python passes.py diag.py 29725 normal base > passes.txt 2>&1
+          else
+            PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
+            python whyrun.py $(python -c "import llvmlite.binding as l; print(l.get_host_cpu_name())") > why.txt 2>&1
+          fi
+          cut -c1-140 passes.txt >> results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
       - name: Code
         run: |
           set +e
-          cut -c1-400 why.txt | head -n 260; echo =====; cut -c1-900 small.txt | head -n 900
+          grep -v "fine" why.txt | cut -c1-420 | head -n 400; cat passes.txt
           true
+
+  order:
+    name: Eigenvalues, computer ${{ matrix.computer }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install . --group test
+      - name: Compare
+        run: |
+          set +e
+          cat > eig.py <<'EOF'
+          """Where does the order of eigenvalues go wrong on Windows with AVX-512?"""
+          import os, sys; os.environ |= {"JAX_LLVM": "1", "JAX_LLVM_FALLBACK": "error"}; sys.path.insert(0, "tests")
+          import jax, jax.numpy as jnp, numpy as np, llvmlite.binding as l
+          jax.config.update("jax_enable_x64", True)
+          from jax_llvm.interception import install
+          import comparison; comparison.interceptor = interceptor = install()
+          from comparison import jit, jit_with_xla
+          from jax_llvm.compiler import machine_code as mc
+          from jax_llvm import processor
+          print("CPU", l.get_host_cpu_name(), "registers", processor.vector_register_bytes(), flush=True)
+          import llvmlite.binding as llvm
+          if os.environ.get("LLVMOPT", "").startswith("-"): llvm.set_option("", os.environ["LLVMOPT"])
+          if os.environ.get("LLVMOPT", "").startswith("generate"):
+              _tm = mc.target_machine; _level = int(os.environ["LLVMOPT"][-1])
+              def _object_file(module):
+                  create = llvm.Target.create_target_machine; llvm.Target.create_target_machine = lambda self, **k: create(self, **(k | {"opt": _level}))
+                  try: return _tm().emit_object(module)
+                  finally: llvm.Target.create_target_machine = create
+              mc._object_file = _object_file
+          texts, inner = [], mc.optimize
+          def optimize(text): m = inner(text); texts.append((text, str(m), mc.target_machine().emit_assembly(m))); return m
+          mc.optimize = optimize; rng = np.random.default_rng(0)
+          key = lambda w: np.stack([w.real, w.imag], -1).view(np.uint64 if w.dtype == np.complex128 else np.uint32)
+          unsorted = lambda w: int(((w.real[..., 1:] == w.real[..., :-1]) & (w.imag[..., 1:] < w.imag[..., :-1])).sum() + (w.real[..., 1:] < w.real[..., :-1]).sum())
+          for dtype in (np.float64, np.float32):
+              X = [rng.normal(size=(2, 3, 5, 5)).astype(dtype) for _ in range(12 if "LLVMOPT" in os.environ else 60)]
+              F = {"eigvals": jnp.linalg.eigvals, "both": lambda a: jnp.sort_complex(jnp.linalg.eigvals(a)), "unsorted too": lambda a: (lambda w: (jnp.sort_complex(w), w))(jnp.linalg.eigvals(a))}
+              for name, f in F.items():
+                  texts.clear(); g, h = jit(f), jit_with_xla(f); bad = 0
+                  for x in X:
+                      a, b = jax.tree.leaves(g(x)), jax.tree.leaves(h(x)); a, b = [np.asarray(v) for v in a], [np.asarray(v) for v in b]
+                      if any((abs(p - q) > 1e-3).any() for p, q in zip(a, b)):
+                          bad += 1
+                          if bad == 1:
+                              i = np.argwhere(abs(a[0] - b[0]) > 1e-3)[0][:2]; print("  ", name, dtype.__name__, i, "OURS", [repr(v) for v in a[0][tuple(i)]], "XLA", [repr(v) for v in b[0][tuple(i)]])
+                              if len(a) > 1: print("   input ours", [(v.real.hex() if hasattr(v.real, "hex") else float(v.real).hex(), float(v.imag).hex()) for v in a[1][tuple(i)]]); print("   input XLA ", [(float(v.real).hex(), float(v.imag).hex()) for v in b[1][tuple(i)]])
+                  print(name, dtype.__name__, "different", bad, "of", len(X), "our results out of order", unsorted(np.stack([np.asarray(jax.tree.leaves(g(x))[0]) for x in X])) if name != "eigvals" else "", flush=True)
+                  if name == "both" and dtype == np.float64: T = list(texts)
+              W = [np.asarray(jit_with_xla(jnp.linalg.eigvals)(x)) for x in X]; W2 = [np.asarray(jit(jnp.linalg.eigvals)(x)) for x in X]
+              for n, V in (("XLA's", W), ("our", W2)):
+                  print("sorting", n, "eigenvalues", dtype.__name__, "wrong", sum((np.asarray(jit(jnp.sort_complex)(w)) != np.asarray(jit_with_xla(jnp.sort_complex)(w))).any() for w in V), "conjugate pairs with different real parts", sum(int(((abs(w.imag[..., 1:] + w.imag[..., :-1]) == 0) & (w.imag[..., 1:] != 0) & (w.real[..., 1:] != w.real[..., :-1])).sum()) for w in V), flush=True)
+          if 'LLVMOPT' in os.environ: sys.exit()
+          for k, t in enumerate(T):
+              for n, v in zip(("INPUT", "OPTIMIZED", "ASSEMBLY"), t): print(f"=== {n} {k}"); print(v)
+          EOF
+          cat > passes.py <<'EOF'
+          """python passes.py OUTPUT COMMAND...: executes a script without individual passes of LLVM"""
+          import subprocess, sys, os, concurrent.futures as cf
+          P = ["", "generate0", "generate1", "generate2", "-disable-x86-domain-reassignment", "-x86-cmov-converter=false", "-disable-lsr", "-enable-misched=false", "-disable-post-ra", "-disable-peephole", "-disable-machine-cse", "-disable-machine-licm",
+               "-disable-machine-sink", "-x86-early-ifcvt=false", "-disable-cgp", "-disable-copyprop", "-disable-branch-fold", "-regalloc=basic", "-disable-block-placement", "-enable-shrink-wrap=false", "-verify-machineinstrs", "-x86-disable-avoid-SFB", "-disable-early-taildup", "-disable-machine-dce"]
+          def run(o):
+              r = subprocess.run([sys.executable, *sys.argv[1:]], capture_output=True, text=True, env=os.environ | {"LLVMOPT": o}, timeout=200); return o, r.returncode, [x for x in (r.stdout + r.stderr[-300:]).splitlines() if "correct" in x or "wrong" in x or "out of order" in x or "nknown" in x or "Bad" in x or r.returncode]
+          with cf.ThreadPoolExecutor(4) as ex:
+              for o, c, lines in ex.map(run, P): print(o or "(all passes)", "exit" if c else "", c or "", " | ".join(x[:110] for x in lines[:8]), flush=True)
+          EOF
+          python eig.py > eig.txt 2>&1
+          grep -B 99 -m 1 "=== INPUT" eig.txt | cut -c1-420 > results.txt
+          if grep -q "different [1-9]\|order [1-9]\|wrong [1-9]" results.txt; then python passes.py eig.py 2>&1 | cut -c1-300 > passes.txt; cat passes.txt >> results.txt; fi
+          echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
+      - name: Code
+        run: |
+          cat results.txt; if [ -f passes.txt ]; then cat eig.txt | cut -c1-260 | head -n 2400; fi
