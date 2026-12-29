@@ -4,10 +4,13 @@ import re
 
 import jax
 import jax.numpy as jnp
+import llvmlite.binding as llvm
 import numpy as np
 import pytest
-from comparison import assert_matches_jax, compile_only, interceptor, optimized_code
+from comparison import assert_matches_jax, compile_only, interceptor, jit, optimized_code
 from jax import lax
+
+from jax_llvm.compiler import compile_program, llvm_module, machine_code
 
 RANDOM = np.random.default_rng(0)
 INTERLEAVING = "llvm.loop.interleave.count"
@@ -100,6 +103,27 @@ def test_other_threads_know_constants(threads):
     with interceptor.override(num_threads=threads):
         divisors = DIVISION.findall(optimized_code(program, key))
     assert not [divisor for divisor in divisors if divisor.startswith("%")]
+
+
+@pytest.mark.parametrize("register_bytes", [16, 32])
+def test_loops_on_arm_use_registers_of_a_fixed_size(register_bytes, monkeypatch):
+    """LLVM would prefer SVE, whose registers have an unknown size, even if they are not larger than others."""
+
+    def program(x, count):
+        total = lax.fori_loop(0, count, lambda i, total: total + 1 / (i + 1.0) ** 2, 0.0)
+        return total + jnp.sum(x * x, axis=1), jax.random.randint(jax.random.key(0), (20_000,), 0, 2000)
+
+    module = jit(program).lower(np.ones((200, 12)), 1000).compiler_ir("stablehlo")
+    llvm.initialize_all_targets()
+    llvm.initialize_all_asmprinters()
+    target = llvm.Target.from_triple("aarch64-unknown-linux-gnu")
+    options = {"cpu": "neoverse-n2", "features": "+sve,+sve2", "reloc": "pic", "codemodel": "small"}
+    monkeypatch.setattr(machine_code, "target_machine", lambda: target.create_target_machine(opt=3, **options))
+    monkeypatch.setattr(llvm_module, "vector_register_bytes", lambda: 16)
+    monkeypatch.setattr(llvm_module, "scalable_register_bytes", lambda: register_bytes)
+    compiled = compile_program(module, interceptor.settings)  # It cannot be executed.
+    code = "\n".join(str(module.optimized) for module in compiled.modules)
+    assert ("<vscale x " in code) == (register_bytes != 16)
 
 
 def test_vectors_on_the_stack():

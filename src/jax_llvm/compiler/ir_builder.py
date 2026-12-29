@@ -236,6 +236,8 @@ class FunctionBuilder:
             if self._loop_count == loops_before_body:  # There are no loops in the body.
                 body_length = len(self.lines) - lines_before_body
                 self.lines[-1] += self._options_of_innermost_loop(trip_count, body_length, preheader)
+            else:
+                self.lines[-1] += self.module.loop_options()
         self.start_block(exit_label)
 
     @contextmanager
@@ -336,6 +338,7 @@ class FunctionBuilder:
             self.start_block(body_label)
             body()
             self.jump(header_label)
+            self.lines[-1] += self.module.loop_options()
         self.start_block(exit_label)
 
     @contextmanager

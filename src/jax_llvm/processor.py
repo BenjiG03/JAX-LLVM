@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import math
 import os
@@ -83,6 +84,18 @@ def vector_register_bytes() -> int:
     if "avx512f" in processor_features() and llvm.get_host_cpu_name().startswith("znver"):
         return 64
     return 32 if "avx" in processor_features() else 16
+
+
+@functools.cache
+def scalable_register_bytes() -> int:
+    """Size of the registers for SVE, an extension of ARM processors.  Zero if there are none.
+
+    LLVM does not know this size, because it depends on the processor.
+    """
+    if "sve" not in processor_features():
+        return 0
+    get_vector_length = 51  # PR_SVE_GET_VL in linux/prctl.h
+    return max(0, ctypes.CDLL(None).prctl(get_vector_length, 0, 0, 0, 0)) & 0xFFFF
 
 
 @functools.cache
