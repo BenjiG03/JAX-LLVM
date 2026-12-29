@@ -49,4 +49,6 @@ def test_conda_package_has_the_same_version_and_dependencies():
     assert f'version: "{PROJECT["project"]["version"]}"' in recipe
     run = recipe.partition("  run:")[2].partition("\ntests:")[0]
     listed = {entry.replace(" ", "") for entry in re.findall(r"^    - (.*)$", run, re.MULTILINE)}
-    assert listed - {"python>=${{python_min}}"} == set(PROJECT["project"]["dependencies"])
+    # The recipe is only used for Linux.
+    required = {entry for entry in PROJECT["project"]["dependencies"] if "sys_platform == 'win32'" not in entry}
+    assert listed - {"python>=${{python_min}}"} == required
