@@ -75,6 +75,37 @@ jobs:
                   options.slp_vectorization = "noslp" not in variant; options.loop_vectorization = "noloop" not in variant; options.loop_interleaving = options.loop_unrolling = True
                   builder = llvm.create_pass_builder(mc.target_machine(), options); builder.getModulePassManager().run(module, builder); return module
               mc.optimize = optimize
+          if variant.startswith("tm:"):  # tm:OPTIMIZE:GENERATE, each one of avx512, avx2, or features to switch off
+              base = dict(mc._processor()); triple = llvm.get_default_triple()
+              def machine(kind):
+                  q = {"cpu": "x86-64-v3", "features": ""} if kind == "avx2" else dict(base, features=base["features"] + ("" if kind == "avx512" else "".join(",-" + f for f in kind.split("+"))))
+                  return llvm.Target.from_triple(triple).create_target_machine(opt=3, reloc="pic", codemodel="small", **q)
+              _, first, second = variant.split(":")
+              def optimize(text):
+                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
+                  options.slp_vectorization = options.loop_vectorization = options.loop_interleaving = options.loop_unrolling = True
+                  builder = llvm.create_pass_builder(machine(first), options); builder.getModulePassManager().run(module, builder)
+                  if "DUMP" in os.environ:
+                      k = len(DUMPED); DUMPED.append(k); open(f"{os.environ['DUMP']}_{k}.in.ll", "w").write(text); open(f"{os.environ['DUMP']}_{k}.out.ll", "w").write(str(module))
+                  return module
+              DUMPED = []; mc.optimize = optimize; mc._object_file = lambda module: machine(second).emit_object(module)
+          if variant.startswith("cross"):  # optimized for another processor, but executed here
+              llvm.initialize_all_targets(); llvm.initialize_all_asmprinters(); cpu = variant.split(":")[1]; host = mc.target_machine
+              def optimize(text):
+                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
+                  options.slp_vectorization = options.loop_vectorization = options.loop_interleaving = options.loop_unrolling = True
+                  target = llvm.Target.from_triple(llvm.get_default_triple() + "-elf").create_target_machine(opt=3, cpu=cpu, features="", reloc="static", codemodel="large")
+                  builder = llvm.create_pass_builder(target, options); builder.getModulePassManager().run(module, builder)
+                  if "DUMP" in os.environ:
+                      k = len(DUMPED); DUMPED.append(k); open(f"{os.environ['DUMP']}_{k}.in.ll", "w").write(text); open(f"{os.environ['DUMP']}_{k}.out.ll", "w").write(str(module))
+                  return module
+              DUMPED = []; mc.optimize = optimize
+              import importlib, pkgutil, jax_llvm
+              slow = variant.endswith("slow")
+              for info in pkgutil.walk_packages(jax_llvm.__path__, "jax_llvm."):
+                  if info.name in sys.modules and hasattr(sys.modules[info.name], "has_slow_masked_stores"): sys.modules[info.name].has_slow_masked_stores = lambda: slow
+              if len(variant.split(":")) > 2 and variant.split(":")[2].isdigit():
+                  size = int(variant.split(":")[2]); llvm_module.vector_register_bytes = lambda: size
           e = [np.asarray(x) for x in jit_with_xla(program)(*args)]
           with interceptor.override(**options):
               change(setattr); compiled = jit(program, donate_argnums=donated); runs = [[np.asarray(x) for x in compiled(*[x.copy() for x in args])] for _ in range(2)]
@@ -86,11 +117,17 @@ jobs:
           print(f"program {number} {mode} {variant:12} {'profile' if 'profile' in options else ''} {change.__name__}:", " | ".join(text) or "correct")
           EOF
           set +e
-          (python diag.py 0 normal cpu
-          for variant in base sleef avx2 noprofile noslp noloop noslp-noloop; do
-            for program in "12 batch" "25079 normal" "29725 normal" "21962 normal"; do
-              python diag.py $program $variant > output.txt 2>&1 || echo "$program $variant stopped: $(grep -o 'LoopVectorize.*Assertion' output.txt | cut -c1-90)"
-              tail -n 1 output.txt | grep '^program' | cut -c1-420
-            done
-          done) | tee results.txt
+          python diag.py 0 normal cpu | tee results.txt
+          if grep -q "no avx512" results.txt; then echo "::notice::no avx512"; exit 0; fi
+          check() { python diag.py $1 $2 $3 > output_$1_$3.txt 2>&1 || echo "$1 $3 stopped"; tail -n 1 output_$1_$3.txt | grep '^program' | sed 's/ | run.*//' | cut -c1-230; }
+          for variant in avx512:avx512 avx512:avx2 avx2:avx512 avx512:avx512vl avx512:avx512dq avx512:avx512bw avx512:avx512cd avx512:avx512vbmi+avx512vbmi2 avx512:avx512ifma avx512:gfni avx512:avx512fp16 avx512:avx512bf16 avx512:prefer-256-bit avx512:fast-gather; do
+            for program in "12 batch" "25079 normal" "29725 normal"; do check $program tm:$variant; done
+          done | tee -a results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
+          for program in "12 batch" "25079 normal" "29725 normal"; do DUMP=dump_${program%% *} python diag.py $program tm:avx512:avx512 > /dev/null 2>&1; done
+      - name: Code
+        run: |
+          ls -l dump_* || exit 0
+          tar cJf dump.tar.xz dump_*.ll; ls -l dump.tar.xz
+          python -c "import llvmlite.binding as l; print('FEATURES', l.get_host_cpu_name(), l.get_host_cpu_features().flatten())"
+          echo BEGIN; base64 -w 400 dump.tar.xz; echo END
