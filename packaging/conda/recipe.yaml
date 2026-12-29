@@ -44,7 +44,7 @@ requirements:
     - psutil
     - pydantic >=2
     - pydantic-settings >=2
-    - scipy >=1.14
+    - scipy >=1.15
 
 tests:
   - python:
