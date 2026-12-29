@@ -69,17 +69,12 @@ jobs:
               for m in (processor, llvm_module, matrix_kernel, fourier_kernel, nf): m.vector_register_bytes = lambda: 32
               for m in (processor, matrix_kernel): m.vector_register_count = lambda: 16
               p = {"cpu": "x86-64-v3", "features": ""}; mc._processor = lambda: p
-          if "novec" in variant:
-              create = llvm.create_pipeline_tuning_options
-              class Options:
-                  def __init__(self, o): object.__setattr__(self, "o", o)
-                  def __setattr__(self, n, v): setattr(self.o, n, False if "vectorization" in n else v)
-                  def __getattr__(self, n): return getattr(self.o, n)
-              def patched(**k):
-                  o = create(**k); s = type(o); return o
-              source_optimize = mc.optimize
-              import re
-              mc.optimize = lambda text: source_optimize(re.sub(r'"prefer-vector-width"="\d+"', '"prefer-vector-width"="64" "no-implicit-float"="false"', text))
+          if "slp" in variant or "loop" in variant:
+              def optimize(text):
+                  module = llvm.parse_assembly(text, llvm.create_context()); options = llvm.create_pipeline_tuning_options(speed_level=2)
+                  options.slp_vectorization = "noslp" not in variant; options.loop_vectorization = "noloop" not in variant; options.loop_interleaving = options.loop_unrolling = True
+                  builder = llvm.create_pass_builder(mc.target_machine(), options); builder.getModulePassManager().run(module, builder); return module
+              mc.optimize = optimize
           e = [np.asarray(x) for x in jit_with_xla(program)(*args)]
           with interceptor.override(**options):
               change(setattr); compiled = jit(program, donate_argnums=donated); runs = [[np.asarray(x) for x in compiled(*[x.copy() for x in args])] for _ in range(2)]
@@ -90,8 +85,12 @@ jobs:
                   if w.any(): text.append(f"run {r} result {i} {y.dtype}{y.shape} wrong {int(w.sum())} at {[tuple(map(int, k)) for k in np.argwhere(w)[:6]]} ours {x[w][:6]} xla {y[w][:6]}")
           print(f"program {number} {mode} {variant:12} {'profile' if 'profile' in options else ''} {change.__name__}:", " | ".join(text) or "correct")
           EOF
+          set +e
           (python diag.py 0 normal cpu
-          for variant in base sleef avx2 noprofile avx2-sleef; do
-            for program in "12 batch" "25079 normal" "29725 normal" "21962 normal"; do python diag.py $program $variant 2>&1 | tail -n 1 | cut -c1-700; done
+          for variant in base sleef avx2 noprofile noslp noloop noslp-noloop; do
+            for program in "12 batch" "25079 normal" "29725 normal" "21962 normal"; do
+              python diag.py $program $variant > output.txt 2>&1 || echo "$program $variant stopped: $(grep -o 'LoopVectorize.*Assertion' output.txt | cut -c1-90)"
+              tail -n 1 output.txt | grep '^program' | cut -c1-420
+            done
           done) | tee results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
