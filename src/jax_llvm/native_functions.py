@@ -26,8 +26,9 @@ from .runtime_library import created_once, runtime_library, runtime_symbols
 HANDLER_PREFIX = "handler_"
 OPENBLAS_WITH_OPENMP = 2  # a result of openblas_get_parallel
 _VECTOR_FUNCTION_PREFIX = "_ZGV"
-# Functions that return 0 for -0 if they come from glibc's library for the SIMD registers of ARM processors
-FUNCTIONS_WITHOUT_NEGATIVE_ZERO = {"expm1", "expm1f", "log1p", "sin", "sinf", "tanf"}
+# Functions that return 0 for -0 if they come from glibc's library for the SIMD registers of ARM processors; for atanf
+# and log1pf, this depends on the version
+FUNCTIONS_WITHOUT_NEGATIVE_ZERO = {"atanf", "expm1", "expm1f", "log1p", "log1pf", "sin", "sinf", "tanf"}
 
 _get_name = ctypes.pythonapi.PyCapsule_GetName
 _get_name.restype, _get_name.argtypes = ctypes.c_char_p, [ctypes.py_object]
