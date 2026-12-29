@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3]
+        computer: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -179,11 +179,14 @@ jobs:
           set +e
           python diag.py 0 normal cpu | tee results.txt
           if grep -q "no avx512" results.txt; then echo "::notice::no avx512"; exit 0; fi
-          for program in "12 batch" "25079 normal"; do python diag.py $program reduce > reduce_${program%% *}.txt 2>&1 & done
-          wait
-          (grep -h "REDUCED\|reduce: no" reduce_*.txt) >> results.txt
+          for program in "12 batch" "25079 normal" "29725 normal"; do python diag.py $program base 2>&1 | tail -n 1 | cut -c1-300; done >> results.txt
+          python -m pytest -q --tb=line tests/test_generated_code.py -k left_over 2>&1 | tail -n 1 >> results.txt
+          PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
+          (ls -lS crash_*.ll; python -m pip list | grep -i "jax\|llvmlite\|diffrax\|equinox") >> results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
       - name: Code
         run: |
-          ls reduced_* || exit 0
-          cut -c1-1500 reduce_25079.txt; echo =====; cat reduced_25079_0.in.ll; echo =====; cut -c1-1500 reduce_12.txt
+          ls crash_*.ll || exit 0
+          cp $(ls -S crash_*.ll | tail -n 1) smallest.ll; xz -9e smallest.ll; ls -l smallest.ll.xz
+          grep -o "LoopVectorize.*Assertion.\{900\}" crash_Tsit5.txt | head -n 1
+          echo BEGIN; base64 -w 400 smallest.ll.xz; echo END
