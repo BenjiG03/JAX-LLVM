@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3, 4, 5, 6]
+        computer: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -107,6 +107,28 @@ jobs:
               if len(variant.split(":")) > 2 and variant.split(":")[2].isdigit():
                   size = int(variant.split(":")[2]); llvm_module.vector_register_bytes = lambda: size
           if "keepcrash" in variant: import keepcrash
+          if variant.startswith("small"):
+              change(setattr); import itertools; from jax._src.lax import windowed_reductions as wr; failed = []
+              if "profile" in options: print("PROFILE", {k: v for k, v in vars(options["profile"]).items()} if hasattr(options["profile"], "__dict__") else options["profile"])
+              texts = []; inner = mc.optimize
+              def optimize(text): m = inner(text); texts.append((text, str(m))); return m
+              mc.optimize = optimize; rng = np.random.default_rng(0)
+              CASES = [("full", (1, 4, 33, 7), (1, 3, 1, 4), (3, 3, 2, 2), ((0, 1), (1, 1), (0, 0), (0, 1))), ("no padding 0", (1, 4, 33, 7), (1, 3, 1, 4), (3, 3, 2, 2), ((0, 0), (1, 1), (0, 0), (0, 1))),
+                  ("dims 1-3", (4, 33, 7), (3, 1, 4), (3, 2, 2), ((1, 1), (0, 0), (0, 1))), ("no padding", (3, 33, 8), (3, 1, 4), (3, 2, 2), ((0, 0),) * 3), ("two dims", (33, 7), (1, 4), (2, 2), ((0, 0), (0, 1))),
+                  ("one dim", (7,), (4,), (2,), ((0, 1),)), ("one dim long", (67,), (4,), (2,), ((0, 1),)), ("window 3", (67,), (3,), (2,), ((0, 0),)), ("window 9", (67,), (9,), (2,), ((0, 0),)), ("3x4", (4, 7), (3, 4), (3, 2), ((1, 1), (0, 1)))]
+              for (name, shape, window, strides, padding), order, dtype in itertools.product(CASES, ("arange", "random"), (np.float64, np.float32)):
+                  a = (np.arange(np.prod(shape)) * 0.0137 + rng.integers(0, 11, np.prod(shape))).reshape(shape).astype(dtype) if order == "arange" else rng.normal(size=shape).astype(dtype)
+                  out = [(n + p + q - w) // s + 1 for n, w, s, (p, q) in zip(shape, window, strides, padding)]; b = rng.uniform(1, 2, out).astype(dtype)
+                  def f(b, a): return wr._select_and_scatter_add(b, a, jax.lax.ge_p, window, strides, padding)
+                  y = np.asarray(jit_with_xla(f)(b, a)); texts.clear()
+                  with interceptor.override(**options): x = np.asarray(jit(f)(b, a))
+                  d = int((abs(x - y) > 1e-5).sum()); print(name, order, dtype.__name__, "WRONG" if d else "ok", d, "of", x.size, flush=True)
+                  if d: failed.append((sum(len(t[1]) for t in texts), name, list(texts), x, y, a, b))
+              if "DUMPALL" in os.environ or failed:
+                  n, name, T, x, y, a, b = min(failed, key=lambda q: q[0]) if failed else (0, "last", texts, x, y, a, b)
+                  np.set_printoptions(linewidth=250, precision=4, threshold=80); print("SMALLEST", name, n); print("ours", x.ravel()[:60]); print("xla", y.ravel()[:60]); print("operand", a.ravel()[:60]); print("source", b.ravel()[:60])
+                  for k, (t1, t2) in enumerate(T): open(f"small_{k}.in.ll", "w").write(t1); open(f"small_{k}.out.ll", "w").write(t2); print("=== INPUT"); print(t1 if len(t1) < 30000 else "long"); print("=== OPTIMIZED"); print(t2 if len(t2) < 60000 else "long")
+              sys.exit()
           if variant == "reduceall":
               import time
               change(setattr); start = time.time(); closed = jax.make_jaxpr(program)(*args); eqns = closed.jaxpr.eqns
@@ -222,51 +244,57 @@ jobs:
           set +e
           python diag.py 0 normal cpu | tee results.txt
           if grep -q "no avx512" results.txt; then echo "::notice::no avx512"; exit 0; fi
-          cat > cut.py <<'EOF'
-          """Which files stop LLVM, and with which of their functions?  Writes the smallest example to smallest.ll."""
-          import glob, os, re, subprocess, sys
-          if len(sys.argv) > 1:
-              from jax_llvm.compiler import machine_code as mc
-              mc.optimize(open(sys.argv[1]).read()); sys.exit()
-          def stops(text):
-              open("try.ll", "w").write(text); r = subprocess.run([sys.executable, sys.argv[0], "try.ll"], capture_output=True, text=True)
-              return r.returncode != 0 and ("Assertion" in r.stderr or r.returncode < 0), r.stderr
-          FUNCTION = re.compile(r"^define .*?^\}\n", re.M | re.S)
-          def declaration(f):
-              head = f[:f.index("{\n")]; name = re.search(r"@[\w.$]+", head)[0]; kind = re.search(r"(void|double|float|i\d+|ptr|<[^>]*>|\{[^}]*\}) @", head)[1]
-              depth = 0; args = []; cur = ""
-              for c in head[head.index(name) + len(name) + 1:]:
-                  if c == ")" and depth == 0: break
-                  depth += c in "(<[{"; depth -= c in ")>]}"
-                  if c == "," and depth == 0: args.append(cur); cur = ""
-                  else: cur += c
-              if cur.strip(): args.append(cur)
-              types = [re.match(r"\s*(<[^>]*>|\w+)", a)[1] for a in args]
-              return f"declare {kind} {name}({', '.join(types)})\n"
-          best = None
-          for path in glob.glob("crash_*.in.ll"):
-              text = open(path).read(); bad, error = stops(text); print(path, len(text), "stops" if bad else "fine", flush=True)
-              if not bad: continue
-              print(error[:1800]); parts = FUNCTION.findall(text)
-              for p in parts:
-                  only = FUNCTION.sub(lambda m: m[0].replace("define internal", "define").replace("define linkonce_odr hidden", "define") if m[0] == p else declaration(m[0]), text)
-                  bad, error = stops(only)
-                  if bad:
-                      print("  function", p[:80].split("(")[0], len(p))
-                      if best is None or len(only) < len(best): best = only
-          if best: open("smallest.ll", "w").write(best); print("smallest", len(best))
+          cat > why.py <<'EOF'
+          """Prints LLVM's calculations for the loop that stops it: python why.py FILE CPU"""
+          import subprocess, sys, re, llvmlite.binding as l
+          if len(sys.argv) == 3:
+              l.initialize_all_targets(); l.initialize_all_asmprinters()
+              if len(sys.argv[2]) > 1: l.set_option("", "-debug-only=loop-vectorize")
+              t = l.Target.from_triple("x86_64-unknown-linux-gnu").create_target_machine(opt=3, cpu=sys.argv[2], features="", reloc="pic", codemodel="small")
+              m = l.parse_assembly(open(sys.argv[1]).read()); o = l.create_pipeline_tuning_options(speed_level=2); o.slp_vectorization = o.loop_vectorization = o.loop_interleaving = o.loop_unrolling = True
+              b = l.create_pass_builder(t, o); b.getModulePassManager().run(m, b); print("fine"); sys.exit()
+          r = subprocess.run([sys.executable, sys.argv[0], sys.argv[1], sys.argv[2]], capture_output=True) if False else None
           EOF
-          python diag.py 29725 normal reduceall > reduce_29725.txt 2>&1 &
+          cat > whyrun.py <<'EOF'
+          import subprocess, sys, glob, re, os
+          here = os.path.dirname(os.path.abspath(__file__))
+          for p in sorted(glob.glob("crash_*.in.ll")):
+              r = subprocess.run([sys.executable, here + "/why.py", p, sys.argv[1]], capture_output=True); t = r.stderr.replace(b"\0", b"").decode(errors="replace")
+              print("FILE", p, "stops" if r.returncode else "fine", len(t))
+              if not r.returncode: continue
+              t = t[t.rfind("LV: Checking a loop"):]; L = t.splitlines(); print("last loop:", len(L), "lines")
+              new, old = {}, {}
+              for x in L:
+                  if (m := re.match(r"Cost of (\d+) for VF (\S+): (?!IR )(.*)", x)): new.setdefault(m[2], []).append((int(m[1]), m[3]))
+                  if (m := re.match(r"LV: Found an estimated cost of (\d+) for VF (\S+) For instruction: (.*)", x)): old.setdefault(m[2], {})[m[3]] = int(m[1])
+              for x in L:
+                  if x.startswith("LV:") and "estimated cost of" not in x or x.startswith("Cost for VF"): print("  ", x[:170])
+              for vf in new:
+                  a, b = sum(c for c, _ in new[vf]), sum(old.get(vf, {}).values()); print("  VF", vf, "new", a, "old", b)
+              vf = max(new, key=lambda v: abs(sum(c for c, _ in new[v]) - sum(old.get(v, {}).values())))
+              names = lambda s: (re.findall(r"%([\w.]+)>? =", s) or re.findall(r"store.*", s) or [s])[0]
+              A = {}
+              for c, x in new[vf]: A.setdefault(names(x), []).append((c, x))
+              print("  differences for VF", vf)
+              for x, c in old.get(vf, {}).items():
+                  n = names(x); found = A.pop(n, None)
+                  if found is None: 
+                      if c: print("    only old", c, x[:150])
+                  elif sum(k for k, _ in found) != c: print("    old", c, x[:150], "| new", [(k, y[:150]) for k, y in found])
+              for n, f in A.items():
+                  if any(k for k, _ in f): print("    only new", [(k, y[:170]) for k, y in f])
+              if "-v" in sys.argv:
+                  for c, x in new[vf]: print("     ", c, x[:170])
+          EOF
+          python diag.py 29725 normal small > small.txt 2>&1 &
           PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
           python diag.py 21962 normal keepcrash > crash_21962.txt 2>&1
-          python cut.py > cut.txt 2>&1
+          python whyrun.py $(python -c "import llvmlite.binding as l; print(l.get_host_cpu_name())") > why.txt 2>&1
           wait
-          (grep "stops\|fine\|function\|smallest" cut.txt; grep "REDUCED\|reduceall" reduce_29725.txt) >> results.txt
+          (grep "FILE\|last loop" why.txt; grep -c "WRONG" small.txt; grep "SMALLEST" small.txt) >> results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
       - name: Code
         run: |
           set +e
-          cut -c1-2500 cut.txt | head -n 60; echo =====; cut -c1-1200 reduce_29725.txt | head -n 150
-          if [ -f smallest.ll ]; then xz -9e smallest.ll; ls -l smallest.ll.xz; echo BEGIN; base64 -w 400 smallest.ll.xz; echo END; fi
-          if ls reduced_29725*; then tar cf reduced.tar reduced_29725*; xz -9e reduced.tar; ls -l reduced.tar.xz; echo BEGIN; base64 -w 400 reduced.tar.xz; echo END; fi
+          cut -c1-400 why.txt | head -n 260; echo =====; cut -c1-900 small.txt | head -n 900
           true
