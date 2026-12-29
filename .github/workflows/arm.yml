@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3, 4]
+        computer: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -107,6 +107,49 @@ jobs:
               if len(variant.split(":")) > 2 and variant.split(":")[2].isdigit():
                   size = int(variant.split(":")[2]); llvm_module.vector_register_bytes = lambda: size
           if "keepcrash" in variant: import keepcrash
+          if variant == "reduceall":
+              import time
+              change(setattr); start = time.time(); closed = jax.make_jaxpr(program)(*args); eqns = closed.jaxpr.eqns
+              env = dict(zip(closed.jaxpr.constvars, closed.consts)) | dict(zip(closed.jaxpr.invars, args)); is_literal = lambda v: hasattr(v, "val")
+              def evaluate(q, values):
+                  out = q.primitive.bind(*values, **q.params); return list(out) if q.primitive.multiple_results else [out]
+              with interceptor.override(enabled=False):
+                  for q in eqns: env.update(zip(q.outvars, evaluate(q, [v.val if is_literal(v) else env[v] for v in q.invars])))
+              def build(kept, outs):
+                  live, used = set(outs), []
+                  for k in sorted(kept, reverse=True):
+                      if any(v in live for v in eqns[k].outvars): used.insert(0, k); live.update(v for v in eqns[k].invars if not is_literal(v))
+                  made = {v for k in used for v in eqns[k].outvars}; need = [v for v in dict.fromkeys([v for k in used for v in eqns[k].invars if not is_literal(v)] + list(outs)) if v not in made]
+                  def function(*values):
+                      e = dict(zip(need, values))
+                      for k in used: e.update(zip(eqns[k].outvars, evaluate(eqns[k], [v.val if is_literal(v) else e[v] for v in eqns[k].invars])))
+                      return [e[v] for v in outs]
+                  return function, [env[v] for v in need], used
+              def results(kept, outs):
+                  function, values, used = build(kept, outs); y = [np.asarray(x) for x in jit_with_xla(function)(*values)]
+                  with interceptor.override(**options): x = [np.asarray(x) for x in jit(function)(*values)]
+                  return x, y
+              def fails(kept, outs):
+                  try: x, y = results(kept, outs)
+                  except Exception as error: return False
+                  return any((t.differences(a, b) > 1e-6 * (1 + np.max(np.abs(b[np.isfinite(b)]), initial=0))).any() if b.dtype.kind in "fc" else (a != b).any() for a, b in zip(x, y))
+              outs, kept = [v for v in dict.fromkeys(closed.jaxpr.outvars) if not is_literal(v)], list(range(len(eqns)))
+              if not fails(kept, outs): print(f"program {number} reduceall: correct"); sys.exit()
+              changed = True
+              while changed and time.time() - start < 300:
+                  changed = False
+                  for v in list(outs):
+                      if len(outs) > 1 and fails(kept, [o for o in outs if o is not v]): outs = [o for o in outs if o is not v]; changed = True
+                  for k in list(build(kept, outs)[2]):
+                      if fails([x for x in kept if x != k], outs): kept = [x for x in kept if x != k]; changed = True
+                  kept = build(kept, outs)[2]
+              function, values, _ = build(kept, outs); texts = []; inner = mc.optimize; mc.optimize = lambda text: (texts.append(text), inner(text))[1]
+              print(f"REDUCED {number}: {len(kept)} equations, {time.time() - start:.0f} s"); print(jax.make_jaxpr(function)(*values)); x, y = results(kept, outs)
+              np.set_printoptions(linewidth=250, threshold=100, precision=6)
+              for a, b in zip(x, y): w = np.argwhere(a != b); print(a.shape, a.dtype, "different", len(w), w[:12].tolist(), "OURS", a[a != b][:12], "XLA", b[a != b][:12])
+              for k, x in enumerate(values): print("ARGUMENT", k, np.asarray(x).shape, np.asarray(x).ravel()[:40])
+              for k, x in enumerate(texts): open(f"reduced_{number}_{k}.in.ll", "w").write(x)
+              print(f"program {number} reduced"); sys.exit()
           if variant.startswith("reduce"):
               import time
               change(setattr); start = time.time()
@@ -179,14 +222,51 @@ jobs:
           set +e
           python diag.py 0 normal cpu | tee results.txt
           if grep -q "no avx512" results.txt; then echo "::notice::no avx512"; exit 0; fi
-          for program in "12 batch" "25079 normal" "29725 normal"; do python diag.py $program base 2>&1 | tail -n 1 | cut -c1-300; done >> results.txt
-          python -m pytest -q --tb=line tests/test_generated_code.py -k left_over 2>&1 | tail -n 1 >> results.txt
+          cat > cut.py <<'EOF'
+          """Which files stop LLVM, and with which of their functions?  Writes the smallest example to smallest.ll."""
+          import glob, os, re, subprocess, sys
+          if len(sys.argv) > 1:
+              from jax_llvm.compiler import machine_code as mc
+              mc.optimize(open(sys.argv[1]).read()); sys.exit()
+          def stops(text):
+              open("try.ll", "w").write(text); r = subprocess.run([sys.executable, sys.argv[0], "try.ll"], capture_output=True, text=True)
+              return r.returncode != 0 and ("Assertion" in r.stderr or r.returncode < 0), r.stderr
+          FUNCTION = re.compile(r"^define .*?^\}\n", re.M | re.S)
+          def declaration(f):
+              head = f[:f.index("{\n")]; name = re.search(r"@[\w.$]+", head)[0]; kind = re.search(r"(void|double|float|i\d+|ptr|<[^>]*>|\{[^}]*\}) @", head)[1]
+              depth = 0; args = []; cur = ""
+              for c in head[head.index(name) + len(name) + 1:]:
+                  if c == ")" and depth == 0: break
+                  depth += c in "(<[{"; depth -= c in ")>]}"
+                  if c == "," and depth == 0: args.append(cur); cur = ""
+                  else: cur += c
+              if cur.strip(): args.append(cur)
+              types = [re.match(r"\s*(<[^>]*>|\w+)", a)[1] for a in args]
+              return f"declare {kind} {name}({', '.join(types)})\n"
+          best = None
+          for path in glob.glob("crash_*.in.ll"):
+              text = open(path).read(); bad, error = stops(text); print(path, len(text), "stops" if bad else "fine", flush=True)
+              if not bad: continue
+              print(error[:1800]); parts = FUNCTION.findall(text)
+              for p in parts:
+                  only = FUNCTION.sub(lambda m: m[0].replace("define internal", "define").replace("define linkonce_odr hidden", "define") if m[0] == p else declaration(m[0]), text)
+                  bad, error = stops(only)
+                  if bad:
+                      print("  function", p[:80].split("(")[0], len(p))
+                      if best is None or len(only) < len(best): best = only
+          if best: open("smallest.ll", "w").write(best); print("smallest", len(best))
+          EOF
+          python diag.py 29725 normal reduceall > reduce_29725.txt 2>&1 &
           PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
-          (ls -lS crash_*.ll; python -m pip list | grep -i "jax\|llvmlite\|diffrax\|equinox") >> results.txt
+          python diag.py 21962 normal keepcrash > crash_21962.txt 2>&1
+          python cut.py > cut.txt 2>&1
+          wait
+          (grep "stops\|fine\|function\|smallest" cut.txt; grep "REDUCED\|reduceall" reduce_29725.txt) >> results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
       - name: Code
         run: |
-          ls crash_*.ll || exit 0
-          cp $(ls -S crash_*.ll | tail -n 1) smallest.ll; xz -9e smallest.ll; ls -l smallest.ll.xz
-          grep -o "LoopVectorize.*Assertion.\{900\}" crash_Tsit5.txt | head -n 1
-          echo BEGIN; base64 -w 400 smallest.ll.xz; echo END
+          set +e
+          cut -c1-2500 cut.txt | head -n 60; echo =====; cut -c1-1200 reduce_29725.txt | head -n 150
+          if [ -f smallest.ll ]; then xz -9e smallest.ll; ls -l smallest.ll.xz; echo BEGIN; base64 -w 400 smallest.ll.xz; echo END; fi
+          if ls reduced_29725*; then tar cf reduced.tar reduced_29725*; xz -9e reduced.tar; ls -l reduced.tar.xz; echo BEGIN; base64 -w 400 reduced.tar.xz; echo END; fi
+          true
