@@ -79,6 +79,18 @@ def test_accuracy(name, dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("name", "log1p expm1 sin tan tanh arcsin arctan sinh arcsinh arctanh cbrt erf".split())
+def test_signs_of_zeros(name, dtype, math_library):
+    """If ``log1p(-0.0)`` was positive, JAX would never finish drawing binomial numbers with the probability 1."""
+    function = special.erf if name == "erf" else getattr(jnp, name)
+    zeros = np.tile(np.array([0.0, -0.0], dtype), 9)
+    for x in (zeros, zeros[:1], zeros[1:2]):
+        result = np.asarray(jit(function)(x))
+        np.testing.assert_array_equal(result, x)
+        np.testing.assert_array_equal(np.signbit(result), np.signbit(x))
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_special_arguments(dtype):
     """Infinities, NaNs, results that overflow or almost vanish, and signed zeros."""
     largest = np.log(np.finfo(dtype).max)
