@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import re
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -18,12 +17,6 @@ from .llvm_errors import without_errors_for_avx512
 
 ENTRY_SYMBOL = "entry"  # the function of a program that executes it
 _HAS_JITLINK = sys.platform != "win32"  # whether llvmlite offers the newer one of LLVM's linkers
-# An instruction that stores some of the integers in a SIMD register, if a constant selects them
-_STORE_OF_INTEGERS = re.compile(
-    r"^  (?:tail )?call void @llvm\.masked\.store\.\w+\.p0\((<\d+ x (i8|i16|i32)>) (%[\w.]+), "
-    r"ptr [^%@]*align (\d+) ([%@][\w.]+), <\d+ x i1> <([^>]*)>\)(?: #\d+)?(.*)$",
-    re.MULTILINE,
-)
 
 
 @dataclass(frozen=True)
@@ -101,19 +94,6 @@ def _corrected(module: llvm.ModuleRef) -> llvm.ModuleRef:
     module = llvm.parse_assembly(corrected, llvm.create_context())
     module.verify()
     return module
-
-
-def _store_of_single_integer(call: re.Match) -> str:
-    vector_type, element_type, vector, alignment, pointer, mask, metadata = call.groups()
-    selected = [index for index, element in enumerate(mask.split(", ")) if element == "i1 true"]
-    if len(selected) != 1:
-        return call[0]
-    name, size = f"%single{call.start()}", int(element_type[1:]) // 8
-    return (
-        f"  {name}.value = extractelement {vector_type} {vector}, i64 {selected[0]}\n"
-        f"  {name}.pointer = getelementptr inbounds i8, ptr {pointer}, i64 {selected[0] * size}\n"
-        f"  store {element_type} {name}.value, ptr {name}.pointer, align {min(int(alignment), size)}{metadata}"
-    )
 
 
 def _object_file(module: llvm.ModuleRef) -> bytes:
