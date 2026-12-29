@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -11,10 +12,17 @@ from dataclasses import dataclass
 import llvmlite.binding as llvm
 from llvmlite.binding import ffi
 
+from ..processor import processor_features
 from ..runtime_library import created_once
 
 ENTRY_SYMBOL = "entry"  # the function of a program that executes it
 _HAS_JITLINK = sys.platform != "win32"  # whether llvmlite offers the newer one of LLVM's linkers
+# An instruction that stores some of the integers in a SIMD register, if a constant selects them
+_STORE_OF_INTEGERS = re.compile(
+    r"^  (?:tail )?call void @llvm\.masked\.store\.\w+\.p0\((<\d+ x (i8|i16|i32)>) (%[\w.]+), "
+    r"ptr [^%@]*align (\d+) ([%@][\w.]+), <\d+ x i1> <([^>]*)>\)(?: #\d+)?(.*)$",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True)
@@ -81,7 +89,35 @@ def optimize(text: str) -> llvm.ModuleRef:
     pass_builder = llvm.create_pass_builder(target_machine(), options)
     _without_lock(ffi.lib.LLVMPY_RunNewModulePassManager)(pass_builder.getModulePassManager(), module, pass_builder)
     module.verify()  # An invalid module would stop the process while machine code is generated.
+    return _with_stores_of_single_integers(module) if "avx512f" in processor_features() else module
+
+
+def _with_stores_of_single_integers(module: llvm.ModuleRef) -> llvm.ModuleRef:
+    """Do not select a single integer of a SIMD register while storing it.
+
+    For AVX-512, LLVM 22 combines this with a preceding conversion from longer integers, but then stores as many bytes
+    as the longer integer has.
+    """
+    text = str(module)
+    corrected = _STORE_OF_INTEGERS.sub(_store_of_single_integer, text)
+    if corrected == text:
+        return module
+    module = llvm.parse_assembly(corrected, llvm.create_context())
+    module.verify()
     return module
+
+
+def _store_of_single_integer(call: re.Match) -> str:
+    vector_type, element_type, vector, alignment, pointer, mask, metadata = call.groups()
+    selected = [index for index, element in enumerate(mask.split(", ")) if element == "i1 true"]
+    if len(selected) != 1:
+        return call[0]
+    name, size = f"%single{call.start()}", int(element_type[1:]) // 8
+    return (
+        f"  {name}.value = extractelement {vector_type} {vector}, i64 {selected[0]}\n"
+        f"  {name}.pointer = getelementptr inbounds i8, ptr {pointer}, i64 {selected[0] * size}\n"
+        f"  store {element_type} {name}.value, ptr {name}.pointer, align {min(int(alignment), size)}{metadata}"
+    )
 
 
 def _object_file(module: llvm.ModuleRef) -> bytes:
