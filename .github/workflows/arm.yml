@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        computer: [1, 2, 3, 4]
+        computer: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -179,15 +179,11 @@ jobs:
           set +e
           python diag.py 0 normal cpu | tee results.txt
           if grep -q "no avx512" results.txt; then echo "::notice::no avx512"; exit 0; fi
-          for program in "12 batch" "25079 normal" "29725 normal"; do python diag.py $program reduce > reduce_${program%% *}.txt 2>&1 & done
-          python diag.py 21962 normal keepcrash > crash_21962.txt 2>&1 &
+          for program in "12 batch" "25079 normal"; do python diag.py $program reduce > reduce_${program%% *}.txt 2>&1 & done
           wait
-          PYTHONPATH=. python -m pytest -q -p keepcrash "tests/test_parallel_loops.py" -k "gradient and Tsit5" > crash_Tsit5.txt 2>&1
-          (grep -h "REDUCED\|reduce: no" reduce_*.txt; ls -l crash_*.ll) >> results.txt
+          (grep -h "REDUCED\|reduce: no" reduce_*.txt) >> results.txt
           echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
       - name: Code
         run: |
-          ls crash_*.ll reduced_* || exit 0
-          tar cJf dump.tar.xz crash_* reduced_* reduce_*.txt; ls -l dump.tar.xz
-          python -c "import llvmlite.binding as l; print('FEATURES', l.get_host_cpu_name(), l.get_host_cpu_features().flatten())"
-          echo BEGIN; base64 -w 400 dump.tar.xz; echo END
+          ls reduced_* || exit 0
+          cut -c1-1500 reduce_25079.txt; echo =====; cat reduced_25079_0.in.ll; echo =====; cut -c1-1500 reduce_12.txt
