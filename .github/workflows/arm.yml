@@ -40,9 +40,9 @@ jobs:
           """Times programs before and after the corrections for AVX-512, in turns, each in a process of its own: time3.py REPO [NAME]"""
           import os,sys,pathlib,time,subprocess; os.environ|={"JAX_LLVM":"1","JAX_LLVM_FALLBACK":"error"}
           NAMES="map: 1000 Diffrax solutions|vmap: 1000 Diffrax solutions|vmap: 1000 stiff Diffrax solutions|vmap: 1000 Optimistix fits|Burgers' equation, 1000 points|Diffrax, 200 gradients|ODE, Tsit5|ODE, Tsit5, gradient|ODE, Tsit5, batch of 32|ODE, Kvaerno5 (stiff)|neural ODE, gradient".split("|")
-          OWN=[f"divisions 2000x{n} {t}{e}" for n in (3,5,7,11,13,15) for t in ("int32","int64") for e in (""," and sine")]+["divisions 9x2000 int32","divisions 5x2000 int64","eigenvalues","sorted numbers"]
+          OWN=[f"divisions 2000x{n} {t}{e}" for n in (5,7,11,13,15) for t in ("int32","int64") for e in (""," +sin")]+["divisions 9x2000 int32","divisions 5x2000 int64","eigenvalues","sorted numbers"]
           if len(sys.argv)==2:
-              for n in OWN+NAMES:
+              for n in NAMES+OWN:
                   r=subprocess.run([sys.executable,__file__,sys.argv[1],n],capture_output=True,text=True,timeout=300); L=[x for x in r.stdout.splitlines() if x.startswith("TIME")]
                   print(L[-1][5:] if L else f"{n}: exit {r.returncode} {r.stderr.strip()[-150:]!r}",flush=True)
               sys.exit()
@@ -50,7 +50,7 @@ jobs:
           import jax, numpy as np, jax.numpy as jnp; from jax import lax; jax.config.update("jax_enable_x64",True)
           from jax_llvm.interception import install; I=install()
           from jax_llvm.compiler import ir_builder as ib, llvm_errors as le
-          name=sys.argv[2]; B=ib.FunctionBuilder; new=B.select; loops=ib.stops_vectorizer; signs=le._with_copied_signs
+          name=sys.argv[2]; B=ib.FunctionBuilder; new=B.select; loops=ib.INTEGER_DIVISIONS; signs=le._with_copied_signs
           def old(self,c,x,y):
               r=self.calculate(x.type,f"select {c}, {x}, {y}",c,x,y); self._selections.add(r.name); return r
           rng=np.random.default_rng(0)
@@ -63,10 +63,8 @@ jobs:
               import measure
               f,a=next((f,a) for s in ("loops","scientific","small") for n,f,a in measure.programs(s) if n==name); f=f.__wrapped__ if hasattr(f,"lower") and hasattr(f,"__wrapped__") else f
           a=[jax.tree.map(jnp.asarray,x) for x in a]; C={}
-          from jax_llvm.compiler import compile_program, machine_code as mc
-          def marked(): return sum(t.count(', !llvm.loop') and t.count('"llvm.loop.vectorize.enable"') for t in compile_program(jax.jit(lambda *x: f(*x)).lower(*a).compiler_ir("stablehlo"),I.settings).llvm_texts)
-          for v in ("before","again","after"):
-              ok=v=="after"; B.select=new if ok else old; ib.stops_vectorizer=loops if ok else (lambda *a: False); le._with_copied_signs=signs if ok else (lambda f,d: f)
+          for v in ("before","after","again","after 2"):
+              ok=v.startswith("after"); B.select=new if ok else old; ib.INTEGER_DIVISIONS=loops if ok else set(); le._with_copied_signs=signs if ok else (lambda f,d: f)
               with I.override(num_threads=1): g=jax.jit(lambda *x: f(*x)); jax.block_until_ready(g(*a)); C[v]=g
           T={v:[] for v in C}; start=time.perf_counter(); i=0
           while time.perf_counter()-start<4 or i<6:
@@ -76,12 +74,14 @@ jobs:
                   T[v].append((time.perf_counter()-t)/k)
               i+=1
           q=lambda v,p: float(np.quantile(T[v],p))
-          print(f"TIME {name} [{marked()} loops not vectorized]: {q('before',.5)*1e6:.1f} us, after/before {q('after',.25)/q('before',.25):.3f} (min {min(T['after'])/min(T['before']):.3f}), again/before {q('again',.25)/q('before',.25):.3f}")
+          m=lambda p: min(q("after",p),q("after 2",p))/min(q("before",p),q("again",p))
+          print(f"TIME {name}: {q('before',.5)*1e6:.1f} us, after/before {m(.25):.3f} (median {m(.5):.3f}), pairs {q('after',.25)/q('before',.25):.3f} {q('after 2',.25)/q('again',.25):.3f}, noise {q('again',.25)/q('before',.25):.3f}")
           EOF
           python -c "
           import llvmlite.binding as l; from jax_llvm.processor import has_avx512, vector_register_bytes
           print(l.get_host_cpu_name(), vector_register_bytes(), 'avx512' if has_avx512() else 'none')" > results.txt
           if grep -q none results.txt; then echo "::notice::$(cat results.txt)"; exit 0; fi
           python time3.py . >> results.txt 2>&1
-          echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
+          head -n 14 results.txt > first.txt; tail -n +15 results.txt > second.txt
+          for part in first second; do echo "::notice::$(sed 's/%/%25/g' $part.txt | awk '{printf "%s%%0A", $0}')"; done
           cat results.txt
