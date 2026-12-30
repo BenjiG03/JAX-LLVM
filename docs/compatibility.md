@@ -41,6 +41,8 @@ The following are not supported by JAX-LLVM:
 * If one of several devices fails while the others are waiting for it (for example, if it cannot allocate enough memory), the others wait forever.
 * On branch cuts, functions of complex numbers follow the C standard, which considers the sign of zero.
 * The QR decomposition of a column that contains infinity gives NaN, where XLA gives infinity on the diagonal.
+* If a convolution multiplies padding by NaN or infinity, the result is NaN. XLA does the same for 32-bit numbers, but
+  ignores the padding for 64-bit numbers.
 
 ## Known gaps
 

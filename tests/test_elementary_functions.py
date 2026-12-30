@@ -1,5 +1,6 @@
 """Mathematical functions: accuracy, special arguments, and that the position of an argument does not matter."""
 
+import decimal
 import re
 from fractions import Fraction
 
@@ -37,7 +38,12 @@ def math_library(request, monkeypatch):
 
 
 def tanh(x):
-    return np.expm1(2 * x) / (np.expm1(2 * x) + 2)
+    if np.finfo(x.dtype).eps < np.finfo(np.float64).eps:
+        return np.expm1(2 * x) / (np.expm1(2 * x) + 2)
+    # The errors of this formula would be as large as those of the tested function.
+    with decimal.localcontext(prec=60):
+        squares = [(2 * decimal.Decimal(number)).exp() for number in x.astype(np.float64).tolist()]
+        return np.array([float((square - 1) / (square + 1)) for square in squares])
 
 
 # Functions that the generated code computes itself: range of the arguments, more precise reference, greatest error in
@@ -70,6 +76,18 @@ def test_accuracy(name, dtype):
     errors = np.abs(actual - exact)[is_regular] / np.spacing(np.abs(rounded[is_regular]))
     assert errors.max() < tolerance + REFERENCE_ERROR
     np.testing.assert_allclose(actual[~is_regular], rounded[~is_regular], atol=np.finfo(dtype).tiny)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("name", "log1p expm1 sin tan tanh arcsin arctan sinh arcsinh arctanh cbrt erf".split())
+def test_signs_of_zeros(name, dtype, math_library):
+    """If ``log1p(-0.0)`` was positive, JAX would never finish drawing binomial numbers with the probability 1."""
+    function = special.erf if name == "erf" else getattr(jnp, name)
+    zeros = np.tile(np.array([0.0, -0.0], dtype), 9)
+    for x in (zeros, zeros[:1], zeros[1:2]):
+        result = np.asarray(jit(function)(x))
+        np.testing.assert_array_equal(result, x)
+        np.testing.assert_array_equal(np.signbit(result), np.signbit(x))
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])

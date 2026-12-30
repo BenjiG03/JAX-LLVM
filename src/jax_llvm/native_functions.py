@@ -26,6 +26,9 @@ from .runtime_library import created_once, runtime_library, runtime_symbols
 HANDLER_PREFIX = "handler_"
 OPENBLAS_WITH_OPENMP = 2  # a result of openblas_get_parallel
 _VECTOR_FUNCTION_PREFIX = "_ZGV"
+# Functions that return 0 for -0 if they come from glibc's library for the SIMD registers of ARM processors; for atanf
+# and log1pf, this depends on the version
+FUNCTIONS_WITHOUT_NEGATIVE_ZERO = {"atanf", "expm1", "expm1f", "log1p", "log1pf", "sin", "sinf", "tanf"}
 
 _get_name = ctypes.pythonapi.PyCapsule_GetName
 _get_name.restype, _get_name.argtypes = ctypes.c_char_p, [ctypes.py_object]
@@ -158,6 +161,12 @@ def vector_math_function(name: str, llvm_type: str, argument_count: int) -> tupl
     lanes = vector_register_bytes() // {"double": 8, "float": 4}[llvm_type]
     symbol = f"{_VECTOR_FUNCTION_PREFIX}{_instruction_set()}N{lanes}{'v' * argument_count}_{name}"
     return (symbol, lanes) if _vector_function_address(symbol) else None
+
+
+def loses_sign_of_zero(name: str, symbol: str) -> bool:
+    """Whether the SIMD version of a function returns 0 for -0.  SLEEF's functions keep the sign."""
+    is_affected = _instruction_set() == "n" and name in FUNCTIONS_WITHOUT_NEGATIVE_ZERO
+    return is_affected and _function_address(_vector_math_library(), symbol) != 0
 
 
 _FINDERS = {

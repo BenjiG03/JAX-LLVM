@@ -10,8 +10,11 @@ from dataclasses import dataclass
 
 import llvmlite.binding as llvm
 from llvmlite.binding import ffi
+from llvmlite.binding.newpassmanagers import NewPassManager
 
+from ..processor import has_avx512
 from ..runtime_library import created_once
+from .llvm_errors import without_errors_for_avx512
 
 ENTRY_SYMBOL = "entry"  # the function of a program that executes it
 _HAS_JITLINK = sys.platform != "win32"  # whether llvmlite offers the newer one of LLVM's linkers
@@ -79,8 +82,31 @@ def optimize(text: str) -> llvm.ModuleRef:
     options.slp_vectorization = options.loop_vectorization = True
     options.loop_interleaving = options.loop_unrolling = True
     pass_builder = llvm.create_pass_builder(target_machine(), options)
-    _without_lock(ffi.lib.LLVMPY_RunNewModulePassManager)(pass_builder.getModulePassManager(), module, pass_builder)
+    passes = pass_builder.getModulePassManager()
+    try:
+        _without_lock(ffi.lib.LLVMPY_RunNewModulePassManager)(passes, module, pass_builder)
+    finally:
+        _release(passes)
     module.verify()  # An invalid module would stop the process while machine code is generated.
+    return _corrected(module) if has_avx512() else module
+
+
+def _release(passes: llvm.ModulePassManager) -> None:
+    """Release what LLVM's passes keep, almost a megabyte even for small programs.
+
+    llvmlite 0.50 never does this, because ``ObjectRef``, the first base class, hides the method of the second one.
+    """
+    NewPassManager._dispose(passes)
+    passes.detach()  # Versions without this error must not release it again.
+
+
+def _corrected(module: llvm.ModuleRef) -> llvm.ModuleRef:
+    text = str(module)
+    corrected = without_errors_for_avx512(text)
+    if corrected == text:
+        return module
+    module = llvm.parse_assembly(corrected, llvm.create_context())
+    module.verify()
     return module
 
 

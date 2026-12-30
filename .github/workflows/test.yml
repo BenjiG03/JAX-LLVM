@@ -24,6 +24,7 @@ jobs:
   style:
     name: Style and types
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -41,6 +42,7 @@ jobs:
   packages:
     name: Packages
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - *checkout
       - *python
@@ -83,6 +85,7 @@ jobs:
           # The oldest supported version, see pyproject.toml
           - {system: ubuntu-24.04, python: "3.12", jax: jax==0.10.0 jaxlib==0.10.0}
     runs-on: ${{ matrix.system }}
+    timeout-minutes: 90
     steps:
       - *checkout
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -107,6 +110,7 @@ jobs:
       matrix:
         system: [ubuntu-24.04, windows-2025]  # with GCC and Visual C++
     runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
     steps:
       - *checkout
       - *python
@@ -121,6 +125,7 @@ jobs:
       matrix:
         options: [--parallelize-all --divide-all, --batch-last, --batch-last --within vmap]
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - *checkout
       - *python
@@ -130,6 +135,7 @@ jobs:
   races:
     name: Race detection
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - *checkout
       - *python
@@ -142,6 +148,7 @@ jobs:
     name: Random programs
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - *checkout
       - *python
@@ -154,6 +161,7 @@ jobs:
     name: Tests of JAX
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 150
     steps:
       - *checkout
       - *python

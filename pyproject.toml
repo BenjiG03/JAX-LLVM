@@ -32,7 +32,10 @@ dependencies = [
     "psutil",
     "pydantic>=2",
     "pydantic-settings>=2",
-    "scipy>=1.14",
+    "scipy>=1.15",
+    # On Windows, the OpenBLAS library in SciPy 1.14 and 1.18 crashes or waits forever if several threads calculate
+    # eigenvalues at the same time.  For Python 3.15, there is no other stable version yet.
+    "scipy!=1.18.0,!=1.18.1; sys_platform == 'win32' and python_version < '3.15'",
 ]
 
 # JAX imports this module when it is used for the first time, and calls its function ``initialize``.
@@ -65,6 +68,10 @@ sdist.exclude = ["benchmarks", "docs", ".*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
+# A test that takes longer than this many seconds probably waits forever.  Print what all threads do, and stop the
+# process; pytest-xdist reports the test as a failure and continues with the others in a new process.
+faulthandler_timeout = 900
+faulthandler_exit_on_timeout = true
 
 [tool.mypy]
 files = ["src/jax_llvm"]

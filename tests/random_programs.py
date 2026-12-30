@@ -402,6 +402,7 @@ class Operations:
         x = self.floats()
         x = self.fit(x, (2, 3, self.choose([5, 9, 20])))
         kernel = self.fit(self.floats(), (self.choose([1, 4]), 3, self.choose([1, 2, 3])))
+        kernel = jnp.where(jnp.isfinite(kernel), kernel, 1)  # see docs/compatibility.md
         gap = self.choose([1, 1, 2])
         return lax.conv_general_dilated(x, kernel, (self.choose([1, 2]),), [(1, 1)], (gap,), (self.choose([1, 2]),))
 

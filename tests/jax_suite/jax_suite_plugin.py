@@ -1,13 +1,16 @@
-"""A plugin of pytest that counts programs left to XLA, and marks tests that cannot succeed."""
+"""A plugin of pytest that counts programs left to XLA, marks tests that cannot succeed, and limits the memory."""
 
 import logging
 import tomllib
 from collections import Counter
 from pathlib import Path
 
+import jax
 import pytest
 
 SUITE = tomllib.loads(Path(__file__).with_name("suite.toml").read_text())
+# JAX keeps all programs that the tests compile. They would need more than 16 GB in the end, with XLA as well.
+TESTS_UNTIL_CACHES_ARE_CLEARED = 250
 
 
 class ProgramCounter(logging.Handler):
@@ -27,6 +30,7 @@ class ProgramCounter(logging.Handler):
 
 
 programs = ProgramCounter()
+finished_tests = pytest.StashKey[int]()
 logger = logging.getLogger("jax_llvm")
 logger.setLevel(logging.DEBUG)
 logger.addHandler(programs)
@@ -39,6 +43,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         for reason, tests in SUITE["expected_failures"].items():
             if any(name.startswith(test) for test in tests):
                 item.add_marker(pytest.mark.xfail(reason=reason, strict=False))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    finished = item.config.stash.get(finished_tests, 0) + 1
+    item.config.stash[finished_tests] = finished
+    if finished % TESTS_UNTIL_CACHES_ARE_CLEARED == 0:
+        jax.clear_caches()
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

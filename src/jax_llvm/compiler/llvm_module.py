@@ -18,7 +18,7 @@ import numpy as np
 
 from ..constants import constant, size_constant
 from ..element_types import ElementType
-from ..processor import vector_register_bytes
+from ..processor import scalable_register_bytes, vector_register_bytes
 from ..program import PythonCall
 
 EMBEDDED_CONSTANT_LIMIT = size_constant(
@@ -239,7 +239,18 @@ class ModuleBuilder:
         """Metadata for the closing branch of a loop, if it needs any."""
         options = [] if unroll else [_NO_UNROLLING]
         options += _VECTORIZE_BEFORE_UNROLLING * vectorize_before_unrolling + _INTERLEAVE * interleave
+        if scalable_register_bytes() == vector_register_bytes():
+            options.append(self._registers_of_fixed_size)
         return f", !llvm.loop {self._unique_metadata(*options)}" if options else ""
+
+    @cached_property
+    def _registers_of_fixed_size(self) -> str:
+        """Option for loops that could use SVE, whose registers are not larger than others on many processors.
+
+        LLVM would neither know how many iterations use the registers, which costs a division before every loop,
+        nor be able to unroll short loops.  Loops may still contain instructions of SVE.
+        """
+        return self.metadata('!"llvm.loop.vectorize.scalable.enable"', "i1 false")
 
     def alias_scope(self) -> str:
         """Metadata for all instructions that use a certain part of the memory."""

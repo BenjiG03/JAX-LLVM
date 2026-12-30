@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from ..element_types import FLOAT32, FLOAT64
-from ..native_functions import vector_math_function
+from ..native_functions import loses_sign_of_zero, vector_math_function
 from .ir_builder import FunctionBuilder
 from .llvm_module import SAME_IN_ALL_MODULES, Value, constant_text
 
@@ -115,7 +115,7 @@ def call_math_library(builder: FunctionBuilder, name: str, *arguments: Value) ->
         results = helper.call(vector_type, vector_name, vectors, PURE)
         return helper.emit(llvm_type, f"extractelement {results}, i64 0")
 
-    return _call_helper(
+    result = _call_helper(
         builder,
         # If this was called ``sin``, LLVM would make scalar calls out of ``sin(-x)`` or combine it with ``cos``.
         f"single_{name}",
@@ -126,6 +126,16 @@ def call_math_library(builder: FunctionBuilder, name: str, *arguments: Value) ->
         attributes="noinline",  # until loops have been vectorized
         call_attributes=f'"vector-function-abi-variant"="{vector_name.replace(name, "single_" + name)}({vector_name})"',
     )
+    if loses_sign_of_zero(name, vector_name):
+        return _with_sign_of_zero(builder, name, arguments[0], result)
+    return result
+
+
+def _with_sign_of_zero(builder: FunctionBuilder, name: str, argument: Value, result: Value) -> Value:
+    """The result of a function that returns -0 for -0."""
+    if name in ("sin", "sinf", "tan", "tanf"):  # The signs of other arguments and results can differ.
+        return builder.select(builder.fcmp("oeq", argument, _constant(0, argument.type)), argument, result)
+    return call_intrinsic(builder, "copysign", result, argument)
 
 
 def call_intrinsic(builder: FunctionBuilder, name: str, *arguments: Value) -> Value:

@@ -77,9 +77,10 @@ def test_combinations_of_special_values():
     """Infinite and undefined intermediate results have the same consequences as with XLA."""
     first, second = (numbers.ravel() for numbers in np.meshgrid([*SPECIAL, 800.0, -800.0], [*SPECIAL, 800.0, -800.0]))
     functions = [jnp.exp, jnp.log, jnp.sqrt, jnp.tanh, jnp.reciprocal, lambda x: x]
+    has_exact_products = jax.__version_info__ >= (0, 11, 2)  # before, XLA replaced exp(x) * exp(y) by exp(x + y)
 
     def combine(x, y):
-        pairs = [(f(x), g(y)) for f in functions for g in functions]
+        pairs = [(f(x), g(y)) for f in functions for g in functions if has_exact_products or not f is g is jnp.exp]
         return [operation(*pair) for operation in (jnp.add, jnp.multiply, jnp.divide, jnp.maximum) for pair in pairs]
 
     assert_matches_jax(combine, first, second)
@@ -131,7 +132,7 @@ def test_unsigned_and_boolean():
 MASKS = {
     "product": lambda mask, x: (mask * x, x * mask, 1.0 * mask * x, mask * x[1], jnp.sum(mask * x), mask * (mask * x)),
     "comparison": lambda mask, x: (jnp.isfinite(x) * x, (x > 0) * x),
-    "quotient": lambda mask, x: (mask / jnp.sqrt(x), mask / jnp.sum(0 * mask), mask / 0.0, mask / x, x / mask),
+    "quotient": lambda mask, x: (mask / jnp.sqrt(x), mask / x[3], mask / 0.0, mask / x, x / mask),
     "quotient with a column": lambda mask, x: jnp.eye(5, dtype=bool) / x[:, None],
     "scalar product": lambda mask, x: (jnp.dot(mask, x), jnp.vdot(x, mask), jnp.einsum("i,i->i", mask, x)),
     "matrix": lambda mask, x: (jnp.eye(5) * x, mask[:, None] * x, jnp.outer(mask, x), jnp.ones((2, 5)) * x @ mask),
@@ -150,6 +151,8 @@ def weighted_mean(x, weights):
 @pytest.mark.parametrize("name", MASKS)
 def test_masks(name, dtype):
     """Zero times infinity is zero if the zero was a condition, although this is not what the standard says."""
+    if name == "scalar product" and jax.__version_info__ < (0, 10, 2):
+        pytest.skip("XLA followed the standard")
     x = np.array([2.0, np.inf, np.nan, 0.0, 3.0], dtype)
     assert_matches_jax(MASKS[name], np.array([True, False, False, False, True]), x)
 
@@ -169,7 +172,8 @@ CONSTANT_DIVISORS = {
     "number": lambda x: x / 1.7,
     "expression": lambda x: x / jnp.sqrt(2 * jnp.pi),
     "column": lambda x: x[:, None] / jnp.array([[3.0], [0.0], [jnp.inf]], x.dtype),
-    "limits": lambda x: (x / 0, x / (jnp.finfo(x.dtype).tiny / 2), x / jnp.finfo(x.dtype).max, x / jnp.nan),
+    "limits": lambda x: (x / 0, x / jnp.finfo(x.dtype).max, x / jnp.nan),
+    "subnormal number": lambda x: x / (jnp.finfo(x.dtype).tiny / 2),
 }
 
 
@@ -177,6 +181,8 @@ CONSTANT_DIVISORS = {
 @pytest.mark.parametrize("name", CONSTANT_DIVISORS)
 def test_quotients_by_constants(name, dtype):
     """They have to be rounded like those of XLA."""
+    if name == "subnormal number" and jax.__version_info__ < (0, 11):
+        pytest.skip("XLA returned infinity and NaN")
     x = RANDOM.normal(size=(3, 100)).astype(dtype)
     x[0, :4] = 0, -0.0, np.inf, np.nan
     expected, actual = (compiler(CONSTANT_DIVISORS[name])(x) for compiler in (jit_with_xla, jit))

@@ -17,7 +17,7 @@ from itertools import pairwise
 
 from ..constants import constant
 from ..element_types import ElementType
-from ..processor import has_slow_masked_stores
+from ..processor import has_avx512, has_slow_masked_stores
 from .llvm_module import (
     FunctionBody,
     FunctionDefinition,
@@ -85,6 +85,7 @@ LONGEST_CONSTANT = constant(
 )
 
 FLOAT_ARITHMETIC = {"fadd", "fsub", "fmul", "fdiv", "frem"}
+INTEGER_DIVISIONS = {"sdiv", "udiv", "srem", "urem"}
 
 ABORT_LABEL = "abort"  # of the block at the end of functions that return early after a failure
 SCOPE_DECLARATION = "llvm.experimental.noalias.scope.decl"
@@ -129,6 +130,7 @@ class FunctionBuilder:
         self._lets_llvm_unroll = True
         self._value_types: dict[str, str] = {}
         self._selections: set[str] = set()  # names of the values that ``select`` has returned
+        self._quotients: set[str] = set()  # names of results of ``_divide``, and of values that depend on them
         self.base_pointers: dict[str, Value] = {}  # of derived pointers
         # Instructions for values that each function calculates itself, instead of receiving them from another one:
         # LLVM has to know which memory derived pointers lead to, and numbers that only depend on constants.
@@ -157,6 +159,8 @@ class FunctionBuilder:
     def calculate(self, result_type: str, instruction: str, *operands: Value) -> Value:
         """Emit an instruction whose result depends on nothing but its operands."""
         result = self.emit(result_type, instruction)
+        if self._quotients and any(operand.name in self._quotients for operand in operands):
+            self._quotients.add(result.name)
         length = 1
         for operand in operands:
             if operand.name.startswith("%"):
@@ -236,6 +240,8 @@ class FunctionBuilder:
             if self._loop_count == loops_before_body:  # There are no loops in the body.
                 body_length = len(self.lines) - lines_before_body
                 self.lines[-1] += self._options_of_innermost_loop(trip_count, body_length, preheader)
+            else:
+                self.lines[-1] += self.module.loop_options()
         self.start_block(exit_label)
 
     @contextmanager
@@ -336,6 +342,7 @@ class FunctionBuilder:
             self.start_block(body_label)
             body()
             self.jump(header_label)
+            self.lines[-1] += self.module.loop_options()
         self.start_block(exit_label)
 
     @contextmanager
@@ -655,10 +662,24 @@ class FunctionBuilder:
         self.float_flags = original
 
     def binary(self, operation: str, lhs: Value, rhs: Value, flags: str = "") -> Value:
+        if operation in INTEGER_DIVISIONS and self.is_vectorizable and rhs.name.startswith("%") and has_avx512():
+            return self._divide(operation, lhs, rhs)
         if operation in FLOAT_ARITHMETIC:
             flags = f"{self.float_flags} {flags}".strip()
         flags = flags + " " if flags else ""
         return self.calculate(lhs.type, f"{operation} {flags}{lhs.type} {lhs.name}, {rhs.name}", lhs, rhs)
+
+    def _divide(self, operation: str, lhs: Value, rhs: Value) -> Value:
+        """Divide integers so that LLVM 22 can estimate the time for this on processors with AVX-512.
+
+        In loops with fewer iterations than a SIMD register has elements, LLVM divides the elements one by one.  It
+        has two estimates of the time, which must prefer the same size of registers, or else LLVM stops the process.
+        They only agree if no operand is the result of another division.
+        """
+        lhs, rhs = (self.opaque(value) if value.name in self._quotients else value for value in (lhs, rhs))
+        result = self.calculate(lhs.type, f"{operation} {lhs}, {rhs.name}", lhs, rhs)
+        self._quotients.add(result.name)
+        return result
 
     def negate(self, value: Value) -> Value:
         """A floating point number with the opposite sign."""
@@ -678,6 +699,18 @@ class FunctionBuilder:
         self.call("void", "llvm.assume", [condition], "nounwind")
 
     def select(self, condition: Value, if_true: Value, if_false: Value) -> Value:
+        if if_true.type == "i1" and self.is_vectorizable and has_avx512():
+            # LLVM may change selections between truth values so that its estimates of their time contradict each
+            # other, and stop the process like in ``_divide``, unless it recognizes logical operations.
+            match if_true.name, if_false.name:
+                case _, "false":
+                    return self.binary("and", condition, if_true)
+                case "true", _:
+                    return self.binary("or", condition, if_false)
+                case "false", _:
+                    return self.binary("and", self.binary("xor", condition, Value("i1", "true")), if_false)
+                case _, "true":
+                    return self.binary("or", self.binary("xor", condition, Value("i1", "true")), if_true)
         instruction = f"select {condition}, {if_true}, {if_false}"
         selected = self.calculate(if_true.type, instruction, condition, if_true, if_false)
         self._selections.add(selected.name)
