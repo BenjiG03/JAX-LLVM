@@ -17,15 +17,14 @@ defaults:
     shell: bash
 
 jobs:
-  suite:
-    name: Tests of JAX, part ${{ matrix.part }} ${{ matrix.computer }}
-    runs-on: ${{ matrix.computer }}
-    timeout-minutes: 150
+  programs:
+    name: Random programs, computer ${{ matrix.computer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [memory-llvm, rounds]
-        computer: [ubuntu-24.04]
+        computer: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -33,47 +32,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - run: python -m pip install . --group jax-suite --group test
+      - run: python -m pip install . --group test
       - name: Run
         env:
-          PART: ${{ matrix.part }}
+          COMPUTER: ${{ matrix.computer }}
         run: |
           set +e
-          cat > rounds.py <<'EOP'
-          """Memory of programs that JAX keeps, with JAX-LLVM or XLA"""
-          import os, sys; os.environ |= {"JAX_LLVM": sys.argv[1], "JAX_LLVM_FALLBACK": "error"}
-          import jax, jax.numpy as jnp, numpy as np, psutil
-          mb = lambda: psutil.Process().memory_full_info().uss / 2**20; K = []
-          def add(n): f = jax.jit(lambda x: jnp.sort(jnp.sin(x) @ x.T + n, axis=0).cumsum(1)); jax.block_until_ready(f(np.ones((5 + n % 7, 6)))); K.append(f)
-          import gc
-          for n in range(40): add(n)
-          K.clear(); jax.clear_caches(); gc.collect(); add(1); start = mb(); out = []
-          for r in range(5):
-              for n in range(100): add(n + 100 * r)
-              full = mb(); K.clear(); jax.clear_caches(); gc.collect(); add(1); out.append(f"{full - start:.0f}->{mb() - start:.0f}")
-          loaded = len(sys.modules["jax_llvm.loader"]._loaded_programs) if sys.argv[1] == "1" else "-"
-          print("JAX-LLVM" if sys.argv[1] == "1" else "XLA", "MB above the start, full -> cleared, in 5 rounds of 100 programs:", out, "loaded programs", loaded)
-          EOP
-          cat > part.py <<'EOF'
-          """Runs a part of the tests of JAX and reports memory and failures as annotations"""
-          import os, re, subprocess, sys, threading, time
-          sys.path.insert(0, "tests/jax_suite"); import run
-          part = os.environ["PART"]; start = time.time(); stopped = []; timeline = []; X = ["--xla"] if part.endswith("xla") else []
-          def note(text): print("::notice::" + text[:3900].replace("%", "%25").replace("\n", "%0A"), flush=True)
-          def available(): return int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read())[1]) // 1024
-          if part.startswith("memory"):
-              def watch():
-                  while True:
-                      m = available(); t = time.time() - start
-                      if t > 30 * len(timeline): timeline.append(m)
-                      if (m < 900 or t > 7200) and not stopped: stopped.append(f"{m} MB available after {t / 60:.1f} minutes"); subprocess.run(["pkill", "-9", "-f", "pytest"])
-                      time.sleep(1)
-              threading.Thread(target=watch, daemon=True).start()
-              r = subprocess.run([sys.executable, "tests/jax_suite/run.py", *X, "--cases", "3", "-rfE"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"); L = r.stdout.splitlines()
-              note(f"{part}: exit {r.returncode}, stopped {stopped}, {time.time() - start:.0f} s, tests finished {sum(len(re.sub(r'[^.sxXF]', '', l.split('[')[0])) for l in L if re.match(r'^[.sxXFE,u]+( *[[].*)?$', l))}\nMB available every 30 s: {timeline}\n" + "\n".join(l[:200] for l in [x for x in L if x.startswith(("FAILED", "ERROR"))][:10] + L[-9:]))
-          else:
-              L = []
-              for v in ("1", "0"): r = subprocess.run([sys.executable, "rounds.py", v], capture_output=True, text=True); L.append((r.stdout.strip().splitlines() or [r.stderr[-400:]])[-1])
-              note("rounds\n" + "\n".join(L))
-          EOF
-          python part.py
+          python -c "
+          import llvmlite.binding as l; from jax_llvm.processor import has_avx512
+          print(l.get_host_cpu_name(), 'avx512' if has_avx512() else 'no avx512')" > results.txt
+          python -m pytest --numprocesses auto --tb=no -q -rfE tests/test_random_programs.py --random-programs 2000 --first-program $((400000 + 2000 * COMPUTER)) > out.txt 2>&1
+          code=$?
+          grep -a '^FAILED\|^ERROR' out.txt | cut -c1-200 | head -20 >> results.txt; tail -1 out.txt >> results.txt
+          echo "::notice::$(sed 's/%/%25/g' results.txt | awk '{printf "%s%%0A", $0}')"
+          exit $code
