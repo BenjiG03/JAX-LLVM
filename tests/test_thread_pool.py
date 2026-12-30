@@ -214,8 +214,9 @@ for _ in range(10):
 print(busy_time(0.4), busy_time(0.2))
 """
     at_first, later = map(float, run_python(code).stdout.split())
-    assert (at_first > 0.03) == (milliseconds > 0)  # other programs may use the processors, too
-    assert later < 0.03
+    limit = 0.05  # Windows measures this time in steps of 1/64 s.
+    assert (at_first > limit) == (milliseconds > 0)  # other programs may use the processors, too
+    assert later < limit
 
 
 def test_sleeping_threads_are_woken():
