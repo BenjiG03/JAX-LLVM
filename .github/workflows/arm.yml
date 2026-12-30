@@ -24,10 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [memory-llvm, values, leak]
+        part: [memory-llvm, rounds]
         computer: [ubuntu-24.04]
-        include:
-          - {part: leak, computer: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -41,50 +39,20 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           set +e
-          cat > print_values.py <<'EOP'
-          """pytest plugin: writes every comparison of numbers to a file"""
-          import os, numpy as np
-          original = np.testing.assert_allclose
-          def compare(actual, desired, rtol=1e-7, atol=0, **k):
-              try:
-                  a, b = np.asarray(actual), np.asarray(desired)
-                  if a.dtype.kind in "fc" and a.size:
-                      d, m = float(np.max(np.abs(a.astype(complex) - b))), float(np.max(np.abs(b)))
-                      test = os.environ.get("PYTEST_CURRENT_TEST", "").split("::")[-1].split(" ")[0]
-                      open(os.environ["VALUES"], "a").write(f"{test[-22:]} {a.dtype} {a.shape} diff {d:.2e} max {m:.4g} RATIO {d / max(m, 1e-300) / np.finfo(a.dtype).eps:.2f} eps" + (f" ACTUAL {a.ravel()[0]!r} DESIRED {b.ravel()[0]!r}" if a.size == 1 else "") + "\n")
-              except Exception as e: open(os.environ["VALUES"], "a").write(f"error {e} RATIO 0\n")
-              return original(actual, desired, rtol=rtol, atol=atol, **k)
-          np.testing.assert_allclose = compare
-          EOP
-          cat > leak2.py <<'EOP'
-          """Which step keeps memory?  leak2.py STEP"""
-          import os, sys, gc; os.environ |= {"JAX_LLVM": "1", "JAX_LLVM_FALLBACK": "error"}
-          import jax, jax.numpy as jnp, numpy as np, llvmlite.binding as llvm
-          from llvmlite.binding import ffi
-          from jax_llvm.interception import install; I = install()
-          from jax_llvm import loader
-          from jax_llvm.compiler import compile_program, machine_code as mc
-          if sys.platform == "win32":
-              import ctypes, ctypes.wintypes as w
-              class C(ctypes.Structure): _fields_ = [("cb", w.DWORD), ("faults", w.DWORD)] + [(n, ctypes.c_size_t) for n in "peak ws qpp qp qnpp qnp pagefile peakpagefile private".split()]
-              ctypes.windll.kernel32.GetCurrentProcess.restype = w.HANDLE
-              def mb(): c = C(); c.cb = ctypes.sizeof(C); ctypes.windll.psapi.GetProcessMemoryInfo(w.HANDLE(ctypes.windll.kernel32.GetCurrentProcess()), ctypes.byref(c), c.cb); return c.private / 2**20
-          else:
-              def mb(): return int(next(l for l in open("/proc/self/status") if l.startswith("RssAnon")).split()[1]) / 1024
-          f = lambda x: jnp.sort(jnp.sin(x) @ x.T + 1, axis=0).cumsum(1) * jnp.fft.fft(x[:, :1], axis=0).real + jnp.where(x[:, :1] > 1, 1.0, jnp.exp(x[:, 1:2]))
-          x = np.ones((7, 8), np.float32); m = jax.jit(f).lower(x).compiler_ir("stablehlo"); texts = []; original = mc._compile
-          mc._compile = lambda t: (texts.append(t), original(t))[1]; P = compile_program(m, I.settings); mc._compile = original; text = texts[0]; program = P.program
-          def link(k=[10**6]): k[0] += 1; t = loader._link(program, k[0]); t["entry"]
-          def link_close(k=[2 * 10**6]): k[0] += 1; t = loader._link(program, k[0]); t["entry"]; t.close()
-          module = mc.optimize(text)
-          def machine(): mc.target_machine()
-          def pass_builder(): b = llvm.create_pass_builder(mc.target_machine(), llvm.create_pipeline_tuning_options(speed_level=2)); b.getModulePassManager()
-          STEPS = {"whole": lambda: jax.block_until_ready(jax.jit(lambda x: f(x))(x)), "compile_program": lambda: compile_program(m, I.settings), "parse": lambda: llvm.parse_assembly(text, llvm.create_context()), "context": lambda: llvm.create_context(), "optimize": lambda: mc.optimize(text), "object": lambda: mc._object_file(module), "machine": machine, "pass builder": pass_builder, "link": link, "link and close": link_close}
-          s = STEPS[sys.argv[1]]
-          for _ in range(30): s()
-          gc.collect(); a = mb()
-          for _ in range(150): s()
-          gc.collect(); print(f"{sys.argv[1]:16} {1024 * (mb() - a) / 150:8.1f} KB per call; loaded programs {len(loader._loaded_programs)}; text {len(text) // 1024} KB, object file {sum(map(len, program.object_files)) // 1024} KB")
+          cat > rounds.py <<'EOP'
+          """Memory of programs that JAX keeps, with JAX-LLVM or XLA"""
+          import os, sys; os.environ |= {"JAX_LLVM": sys.argv[1], "JAX_LLVM_FALLBACK": "error"}
+          import jax, jax.numpy as jnp, numpy as np, psutil
+          mb = lambda: psutil.Process().memory_full_info().uss / 2**20; K = []
+          def add(n): f = jax.jit(lambda x: jnp.sort(jnp.sin(x) @ x.T + n, axis=0).cumsum(1)); jax.block_until_ready(f(np.ones((5 + n % 7, 6)))); K.append(f)
+          import gc
+          for n in range(40): add(n)
+          K.clear(); jax.clear_caches(); gc.collect(); add(1); start = mb(); out = []
+          for r in range(5):
+              for n in range(100): add(n + 100 * r)
+              full = mb(); K.clear(); jax.clear_caches(); gc.collect(); add(1); out.append(f"{full - start:.0f}->{mb() - start:.0f}")
+          loaded = len(sys.modules["jax_llvm.loader"]._loaded_programs) if sys.argv[1] == "1" else "-"
+          print("JAX-LLVM" if sys.argv[1] == "1" else "XLA", "MB above the start, full -> cleared, in 5 rounds of 100 programs:", out, "loaded programs", loaded)
           EOP
           cat > part.py <<'EOF'
           """Runs a part of the tests of JAX and reports memory and failures as annotations"""
@@ -102,21 +70,10 @@ jobs:
                       time.sleep(1)
               threading.Thread(target=watch, daemon=True).start()
               r = subprocess.run([sys.executable, "tests/jax_suite/run.py", *X, "--cases", "3", "-rfE"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"); L = r.stdout.splitlines()
-              note(f"{part}: exit {r.returncode}, stopped {stopped}, {time.time() - start:.0f} s, tests finished {sum(len(re.sub(r'[^.sxXF]', '', l.split('[')[0])) for l in L if re.match(r'^[.sxXFE,u]+( *[[].*)?$', l))}\nMB available every 30 s: {timeline}\n" + "\n".join(l[:200] for l in L[-12:]))
-          elif part == "leak":
-              L = []
-              for step in ("whole", "compile_program", "optimize", "object", "link", "link and close", "pass builder"):
-                  r = subprocess.run([sys.executable, "leak2.py", step], capture_output=True, text=True); L.append((r.stdout.strip().splitlines() or [r.stderr[-300:]])[-1])
-              r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_compiler.py", "-k", "memory_of_the_compiler", "--tb=line"], capture_output=True, text=True); L.append(r.stdout.strip().splitlines()[-1])
-              note("leak\n" + "\n".join(L))
+              note(f"{part}: exit {r.returncode}, stopped {stopped}, {time.time() - start:.0f} s, tests finished {sum(len(re.sub(r'[^.sxXF]', '', l.split('[')[0])) for l in L if re.match(r'^[.sxXFE,u]+( *[[].*)?$', l))}\nMB available every 30 s: {timeline}\n" + "\n".join(l[:200] for l in [x for x in L if x.startswith(("FAILED", "ERROR"))][:10] + L[-9:]))
           else:
-              os.environ["PYTHONPATH"] = os.getcwd()
-              for f, k in (("shape_poly", "test_harness_conv_general_dilated_"), ("shard_map", "test_forwarding_correctness49 or test_forwarding_correctness50")):
-                  L = []
-                  for x in ([], ["--xla"], ["--x64"], ["--x64", "--xla"]):
-                      if os.path.exists("values.txt"): os.remove("values.txt")
-                      r = subprocess.run([sys.executable, "tests/jax_suite/run.py", f, *x, "--cases", "3", "-k", k, "-p", "print_values"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=os.environ | {"VALUES": os.getcwd() + "/values.txt"})
-                      V = sorted(open("values.txt").read().splitlines()) if os.path.exists("values.txt") else []; print(x, r.stdout[-3000:], "\n".join(V)); L += [f"## {x or 'JAX-LLVM'}: {r.stdout.strip().splitlines()[-1][:100]}"] + (V if len(V) < 14 else sorted(V, key=lambda l: -float(l.split("RATIO ")[1].split()[0]))[:10])
-                  for i in range(0, len(L), 22): note(f"{f}\n" + "\n".join(l[:170] for l in L[i:i + 22]))
+              L = []
+              for v in ("1", "0"): r = subprocess.run([sys.executable, "rounds.py", v], capture_output=True, text=True); L.append((r.stdout.strip().splitlines() or [r.stderr[-400:]])[-1])
+              note("rounds\n" + "\n".join(L))
           EOF
           python part.py
