@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [all, 0, 1, 2, 3, 4, 5, 6, 7]
+        part: [memory-llvm, memory-xla, failures-llvm, failures-xla]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -42,33 +42,23 @@ jobs:
           """Runs a part of the tests of JAX and reports memory and failures as annotations"""
           import os, re, subprocess, sys, threading, time
           sys.path.insert(0, "tests/jax_suite"); import run
-          part = os.environ["PART"]; start = time.time(); least = [10**9, 0]; stopped = []
+          part = os.environ["PART"]; start = time.time(); stopped = []; timeline = []; X = ["--xla"] if part.endswith("xla") else []
           def note(text): print("::notice::" + text[:3900].replace("%", "%25").replace("\n", "%0A"), flush=True)
           def available(): return int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read())[1]) // 1024
-          def watch():
-              while True:
-                  m = available()
-                  if m < least[0]: least[:] = [m, round((time.time() - start) / 60, 1)]
-                  if m < 900 and not stopped:
-                      top = subprocess.run("ps -eo rss,etimes,args --sort=-rss | head -8 | cut -c1-150", shell=True, capture_output=True, text=True).stdout
-                      stopped.append(1); note(f"MEMORY part {part}: {m} MB available after {(time.time() - start) / 60:.0f} minutes, stopping\n{top}"); subprocess.run(["pkill", "-9", "-f", "pytest"])
-                  time.sleep(2)
-          threading.Thread(target=watch, daemon=True).start()
-          cpu = subprocess.run("grep -m1 'model name' /proc/cpuinfo; nproc; free -m | sed -n 2p", shell=True, capture_output=True, text=True).stdout
-          def test(names, limit):
-              t = time.time()
-              try: r = subprocess.run([sys.executable, "tests/jax_suite/run.py", *names, "--cases", "3", "-rfE"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=limit); out, code = r.stdout, r.returncode
-              except subprocess.TimeoutExpired as e: out, code = (e.stdout or b"").decode(errors="replace"), "TIME LIMIT"; subprocess.run(["pkill", "-9", "-f", "pytest"])
-              print(out[-60000:], flush=True); lines = out.splitlines()
-              return code, time.time() - t, next((x for x in reversed(lines) if re.search(r"\d+ (passed|failed|skipped|error)", x)), lines[-1] if lines else ""), [x for x in lines if x.startswith(("FAILED", "ERROR"))]
-          if part == "all": jobs = [[]]
+          if part.startswith("memory"):
+              def watch():
+                  while True:
+                      m = available(); t = time.time() - start
+                      if t > 30 * len(timeline): timeline.append(m)
+                      if (m < 900 or t > 2400) and not stopped: stopped.append(f"{m} MB available after {t / 60:.1f} minutes"); subprocess.run(["pkill", "-9", "-f", "pytest"])
+                      time.sleep(1)
+              threading.Thread(target=watch, daemon=True).start()
+              r = subprocess.run([sys.executable, "tests/jax_suite/run.py", *X, "--cases", "3", "-rfE"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"); L = r.stdout.splitlines()
+              note(f"{part}: exit {r.returncode}, stopped {stopped}, {time.time() - start:.0f} s, tests finished {sum(len(re.sub(r'[^.sxXF]', '', l.split('[')[0])) for l in L if re.match(r'^[.sxXFE,u]+( *[[].*)?$', l))}\nMB available every 30 s: {timeline}\n" + "\n".join(l[:200] for l in L[-12:]))
           else:
-              files = [re.search(r"/(\w+)_test", f)[1] for f in run.test_files(run.download_source(), [])]; jobs = [[f] for f in files[int(part)::8]]
-          summary, failures = [], []
-          for names in jobs:
-              least[:] = [10**9, 0]; stopped.clear(); code, seconds, last, bad = test(names, 8400 if part == "all" else 2400)
-              summary.append(f"{' '.join(names) or 'all'}: {code} {seconds:.0f} s, {last.strip('= ')[:110]}, at least {least[0]} MB free"); failures += bad; print(summary[-1], flush=True)
-          for i in range(0, len(summary), 25): note(f"part {part} {cpu if not i else ''}\n" + "\n".join(summary[i:i + 25]))
-          for i in range(0, min(len(failures), 80), 16): note(f"FAILURES part {part} ({len(failures)})\n" + "\n".join(f[:230] for f in failures[i:i + 16]))
+              for f, k in (("xla_bridge", "test_register_plugin"), ("shape_poly", "test_harness_conv_general_dilated_"), ("shard_map", "test_forwarding_correctness")):
+                  for x in ([], ["-n", "0"])[:1]:
+                      r = subprocess.run([sys.executable, "tests/jax_suite/run.py", f, *X, "--cases", "3", "-rfE", "-k", k, "--tb=long"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"); L = r.stdout.splitlines()
+                      E = [l[:260] for l in L if re.match(r"^E  |^tests/.*Error|^FAILED|.*(passed|failed)", l)]; note(f"{part} {f} {k}: exit {r.returncode}\n" + "\n".join(E[:24] + ["..."] + E[-6:])); print(r.stdout[-50000:])
           EOF
           python part.py
