@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from comparison import interceptor
 from jax import lax
+from processes import run_python
 from random_programs import random_program
 
 from jax_llvm.compiler import dimensions
@@ -127,3 +128,23 @@ def test_types_are_forgotten():
         lower(lambda x: jax.ffi.ffi_call("unknown_function", jax.ShapeDtypeStruct((5,), x.dtype))(x), np.ones(5))
     assert reader._known_types.arrays is None
     assert gc.isenabled()
+
+
+def test_memory_of_the_compiler():
+    """What LLVM needs in order to compile a program is released afterwards."""
+    result = run_python(
+        """
+        import jax, jax.numpy as jnp, numpy as np, psutil
+
+        def compile_programs(count):
+            for _ in range(count):
+                jax.jit(lambda x: jnp.sort(jnp.sin(x) @ x.T, axis=0).cumsum(1)).lower(np.ones((7, 8))).compile()
+            return psutil.Process().memory_info().rss
+
+        before = compile_programs(20)
+        print(compile_programs(40) - before)
+        """,
+        JAX_LLVM="1",
+        JAX_LLVM_FALLBACK="error",
+    )
+    assert int(result.stdout) < 40 * 150_000  # bytes
