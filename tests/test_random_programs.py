@@ -9,7 +9,7 @@ import random
 import jax
 import numpy as np
 import pytest
-from comparison import change_every_layout, interceptor, jit, jit_with_xla, random_constants
+from comparison import change_every_layout, interceptor, jit, jit_with_xla, random_constants, xla
 from random_programs import random_program
 
 from jax_llvm.compiler import batch_splitting, function_splitting, llvm_module
@@ -55,8 +55,11 @@ def differences(actual, expected):
 
 
 def sensitivity(program, arguments, results, random_numbers):
-    """How much the results of XLA change if the arguments change by some rounding errors."""
-    changes = [np.zeros(result.shape) for result in results]
+    """How much the results of XLA change because of rounding errors: some in the arguments, or other ones within."""
+    # Integers as arguments have no rounding errors, but XLA makes other ones if it does not simplify the program.
+    with xla():
+        compiled = jit(program).lower(*arguments).compile({"xla_disable_hlo_passes": "algsimp"})
+        changes = [differences(np.asarray(other), result) for other, result in zip(compiled(*arguments), results)]
     for _ in range(4):
         changed = [
             (x * (1 + 4 * np.finfo(x.dtype).eps * random_numbers.uniform(-1, 1, x.shape))).astype(x.dtype)
