@@ -39,8 +39,12 @@
     "lax_numpy_test.py::LaxBackedNumpyTests::testGradientNonConstant",
     "layout_test.py::LayoutTest::test_unreduced_relayout",
     "linalg_test.py::ScipyLinalgTest::testOrmqr",
+    "shape_poly_test.py::ShapePolyHarnessesTest::test_harness_conv_general_dilated_",
+    "shard_map_test.py::ShardMapTest::test_forwarding_correctness49",
+    "shard_map_test.py::ShardMapTest::test_forwarding_correctness50",
 ]
 "fails with XLA as well" = [
     "logging_test.py::LoggingTest::test_subprocess_stderr_debug_logging",
     "logging_test.py::LoggingTest::test_subprocess_stderr_info_logging",
+    "xla_bridge_test.py::XlaBridgeTest::test_register_plugin",
 ]
