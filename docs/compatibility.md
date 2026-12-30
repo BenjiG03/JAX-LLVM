@@ -10,8 +10,9 @@
 | JAX | 0.10.0 or newer |
 
 The tests have been run on Linux with an x86-64 processor for all of these versions of JAX, and on AlmaLinux 8, Debian 12, Ubuntu
-24.04, Fedora 45, openSUSE 16.1 and Arch Linux. The wheels for Windows and ARM have been tested with Wine and QEMU. The
-performance on such computers has not been measured yet.
+24.04, Fedora 45, openSUSE 16.1 and Arch Linux. For every change, the workflow `test.yml` tests the wheels on Ubuntu 24.04
+(x86-64 and ARM) and Windows Server 2025. All published measurements are from Linux with an x86-64
+processor.
 
 Versions of JAX before 0.10 are not supported. With 0.10.0, the compiler does not merge duplicate calculations.
 
@@ -56,10 +57,6 @@ The results of these programs are correct, but they are slower than they should 
 * On Windows, single eigenvalue problems of large symmetric matrices are solved by one thread.
 * Eigenvalue and singular value problems of small matrices are left to the functions of jaxlib, which use no SIMD across
   matrices.
-
-Tests on real computers with Windows or ARM, and with AVX-512, have only been prepared: the workflow `test.yml` contains
-them. So far, emulators have executed these wheels. Wine lacks some functions of Windows for complex numbers, so the
-tests that need them have never run for Windows.
 
 ## Accuracy
 

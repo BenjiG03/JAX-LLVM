@@ -7,9 +7,6 @@ pip install jax-llvm
 JAX_LLVM=1 python your_script.py
 ```
 
-> JAX-LLVM has not been published on PyPI yet. Until then, `pip install .` in a copy of this repository compiles and installs
-> it, which requires a C++ compiler.
-
 It targets non-ML scientific and engineering programs with vector lengths of O(1000) or less: simulations, PDE solves, sampling, optimization, loops
 over many small problems. XLA executes these with little parallelism, or spends most of the time on starting loops
 instead of on their content. On my machine I observed speedups (compared to JAX) from 1.6x on a single thread to 12x on 8 cores.
@@ -44,7 +41,7 @@ is a warning, and the program is compiled with XLA instead.
 | `JAX_LLVM_ACTIVE_WAITING_TIME` | `5000` | How long worker threads stay awake after finishing a loop (µs) |
 | `JAX_LLVM_PROFILE` | | Path to compiler settings file |
 
-[docs/options.md](docs/options.md) goes into more depth on these options. Most of the time- and memory-related options feed into the cost model, which estimates whether threading/tiling is worth the overhead on any given program.
+[docs/options.md](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/options.md) goes into more depth on these options. Most of the time- and memory-related options feed into the cost model, which estimates whether threading/tiling is worth the overhead on any given program.
 
 ### Tuning performance
 
@@ -85,7 +82,7 @@ def programs():
     return built_in_programs() | {"simulation": (jax.vmap(simulate), jnp.ones((1000, 3)))}
 ```
 
-Every program is weighted equally for the purposes of tuning. [docs/options.md](docs/options.md#the-tuner) has more information on how to include or exclude settings and how to set their ranges.
+Every program is weighted equally for the purposes of tuning. [docs/options.md](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/options.md#the-tuner) has more information on how to include or exclude settings and how to set their ranges.
 
 ## Parallel execution
 
@@ -195,7 +192,7 @@ With 8 cores:
 | Rust, rayon                 |             57.1 |          14.2 |
 
 Overall, JAX-LLVM, once compiled, provides performance on par with Numba and Rust for many engineering problems, without sacrificing the mature autodiff capabilities that make JAX useful for these kinds of problems in the first place.
-[docs/development.md](docs/development.md) explains how to run your own benchmarks.
+[docs/development.md](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/development.md) explains how to run your own benchmarks.
 
 Do not expect gains when:
 
@@ -210,7 +207,7 @@ Do not expect gains when:
 ## Compatibility
 
 Linux (x86-64 with AVX2, or ARM) and Windows (x86-64 with AVX2), Python 3.12 or newer, JAX 0.10 or newer. Programs for
-GPUs and TPUs are not affected. [docs/compatibility.md](docs/compatibility.md) lists what is left to XLA, and small
+GPUs and TPUs are not affected. [docs/compatibility.md](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/compatibility.md) lists what is left to XLA, and small
 differences between the results.
 
 If something goes wrong, `JAX_LLVM=0` switches back to XLA. Please report the problem with the files that
@@ -222,7 +219,7 @@ I tried to keep this package relatively lightweight. The wheel has 0.5 MB: 22,00
 
 ## Documentation
 
-* [Options and tuning](docs/options.md)
-* [Compatibility and limitations](docs/compatibility.md)
-* [How it works](docs/design.md)
-* [Development](docs/development.md)
+* [Options and tuning](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/options.md)
+* [Compatibility and limitations](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/compatibility.md)
+* [How it works](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/design.md)
+* [Development](https://github.com/BenjiG03/JAX-LLVM/blob/main/docs/development.md)

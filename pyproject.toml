@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "jax-llvm"
-version = "0.0.2"
+version = "0.0.3"
 description = "Compiles the programs of JAX for CPUs with LLVM and divides their loops among threads"
 readme = "README.md"
 license = "Apache-2.0"
@@ -37,6 +37,11 @@ dependencies = [
     # eigenvalues at the same time.  For Python 3.15, there is no other stable version yet.
     "scipy!=1.18.0,!=1.18.1; sys_platform == 'win32' and python_version < '3.15'",
 ]
+
+[project.urls]
+Repository = "https://github.com/BenjiG03/JAX-LLVM"
+Documentation = "https://github.com/BenjiG03/JAX-LLVM/tree/main/docs"
+Issues = "https://github.com/BenjiG03/JAX-LLVM/issues"
 
 # JAX imports this module when it is used for the first time, and calls its function ``initialize``.
 [project.entry-points.jax_plugins]

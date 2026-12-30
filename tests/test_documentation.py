@@ -15,6 +15,7 @@ if not DOCUMENTATION.exists():
     pytest.skip("source distributions do not contain the documentation", allow_module_level=True)
 
 PROJECT = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())
+WEBSITE = PROJECT["project"]["urls"]["Repository"] + "/blob/main/"  # PyPI shows the README without the other files
 DOCUMENTS = [REPOSITORY / "README.md", *sorted(DOCUMENTATION.glob("*.md"))]
 
 
@@ -35,11 +36,18 @@ def _anchors(document: Path) -> set[str]:
     return {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
 
 
+def test_links_of_the_readme_work_on_pypi():
+    assert re.findall(r"\]\((?!https://)([^)]+)\)", (REPOSITORY / "README.md").read_text()) == []
+
+
 @pytest.mark.parametrize("document", DOCUMENTS, ids=lambda path: path.name)
 def test_links_lead_somewhere(document):
-    for link in re.findall(r"\]\((?!https?://)([^)]+)\)", document.read_text()):
+    for link in re.findall(rf"\]\(((?:{re.escape(WEBSITE)}|(?!https?://))[^)]+)\)", document.read_text()):
         path, _, anchor = link.partition("#")
-        target = (document.parent / path).resolve() if path else document
+        if path.startswith(WEBSITE):
+            target = REPOSITORY / path.removeprefix(WEBSITE)
+        else:
+            target = (document.parent / path).resolve() if path else document
         assert target.exists(), link
         assert not anchor or anchor in _anchors(target), link
 
