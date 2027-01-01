@@ -669,6 +669,17 @@ its operations are copied. These measures limit the cost:
 * The type of a value, which MLIR has to print, is only read once (`mlir_reader.remembered_types`).
 * Python does not search for reference cycles in the meantime (`garbage_collection`), which took 15 % of the time.
 
+**Several programs at once.** LLVM runs in several threads, but our Python code does not. If a program compiles in
+several threads, they wait for each other, and for the thread that traces the next function. With
+`JAX_LLVM_COMPILE_PROCESSES`, other processes compile large programs (`compile_processes`). They get StableHLO and the
+settings through a pipe and return what would be stored in the shell. For a problem of trajectory optimization whose
+seven largest programs are compiled in threads, the time until the optimizer has finished three iterations decreased
+from 39 to 22 seconds with four processes. Seven were not faster, because the largest program alone takes 17 seconds.
+
+Whatever another process cannot do, for example because a library has registered functions with XLA that it does not
+know, is done in the process of the user. Errors are therefore the same. `multiprocessing` is not used, because it
+would execute the user's script again on Windows and macOS.
+
 **Reproducible code.** The generated code only depends on the program and the options. In particular, it must not depend
 on the order of sets, since that of most objects changes with their addresses. After a change of the compiler that
 should not affect the code, one can therefore compare the code before and after it.

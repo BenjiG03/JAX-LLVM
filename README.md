@@ -35,6 +35,7 @@ is a warning, and the program is compiled with XLA instead.
 | `JAX_LLVM_NUM_THREADS` | all processors | Threads that programs may use |
 | `JAX_LLVM_FAST_MATH` | `0` | `1` permits transformations that change rounding, like `-ffast-math` |
 | `JAX_LLVM_FALLBACK` | `warn` | What to do if XLA has to compile a program: `warn`, `log` or `error` |
+| `JAX_LLVM_COMPILE_PROCESSES` | `0` | Other processes that compile large programs, for programs that compile in several threads |
 | `JAX_LLVM_DUMP_TO` | | Directory for the code of all programs |
 | `JAX_LLVM_TILE_SIZE` | `64KiB` | Size of the intermediate results when breaking up large arrays. |
 | `JAX_LLVM_THREAD_START_TIME` | `1` | How long it takes an awake thread to start work on a loop, used for cost analysis (µs) |

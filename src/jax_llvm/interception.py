@@ -11,7 +11,6 @@ import functools
 import inspect
 import itertools
 import logging
-import time
 import warnings
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
@@ -22,13 +21,13 @@ from jax._src import cache_key, compilation_cache, compiler
 from jaxlib.mlir import ir
 
 from .callbacks import provide_functions
-from .compiler import compile_program
+from .compile_processes import CompileProcesses, compile_and_serialize
 from .compiler import mlir_reader as reader
 from .compiler.device_programs import extract_programs
 from .constants import constant, size_constant, use_values
 from .loader import register_with_xla
 from .processor import core_count, memory_size, processor_features
-from .program import package_version, serialize
+from .program import package_version
 from .runtime_library import created_once, runtime_library
 from .settings import Fallback, Settings, read_settings
 from .shell import EmbeddedProgram, build_shell, build_shell_for_devices
@@ -113,6 +112,7 @@ class Interceptor:
             compilation_cache.get_executable_and_time, "cache_key compile_options backend executable_devices"
         )
         _checked(cache_key.custom_hook, "")
+        self._processes: CompileProcesses | None = None
         self._dump_numbers = itertools.count()
         self._reported: set[str] = set()  # reasons that the user has been warned about
 
@@ -123,6 +123,8 @@ class Interceptor:
         compiler.backend_compile_and_load = self.compile_and_load
         cache_key.custom_hook = self.cache_key
         compilation_cache.get_executable_and_time = self.read_cache
+        if self.settings.compile_processes:
+            self._processes = CompileProcesses(self.settings.compile_processes)
 
     @property
     def settings(self) -> Settings:
@@ -154,7 +156,8 @@ class Interceptor:
         """Everything that programs in JAX's persistent cache depend on in addition to what XLA depends on."""
         if not self.settings.enabled:
             return ""
-        options = self.settings.model_dump(exclude={"enabled", "active_waiting_time", "fallback", "dump_to", "profile"})
+        irrelevant = {"enabled", "active_waiting_time", "fallback", "dump_to", "profile", "compile_processes"}
+        options = self.settings.model_dump(exclude=irrelevant)
         constants = [item for item in sorted(self.settings.constants.items()) if not item[0].startswith("runtime.")]
         return repr((package_version(), options, constants, processor_features()))
 
@@ -203,18 +206,18 @@ class Interceptor:
         return build_shell_for_devices(module, programs, device_count)
 
     def _compile(self, module: ir.Module, device_count: int) -> EmbeddedProgram:
-        start = time.perf_counter()
-        compiled = compile_program(module, self.settings, device_count)
-        serialized_program = serialize(compiled.program)
-        if self.settings.dump_to is not None:
-            compiled.dump(self.settings.dump_to, f"{next(self._dump_numbers):04}_{_name(module)}")
-        duration = 1000 * (time.perf_counter() - start)
+        settings, result = self.settings, None
+        if self._processes is not None and settings.dump_to is None:
+            result = self._processes.compile(module, settings, device_count)
+        if result is None:
+            dump_name = None if settings.dump_to is None else f"{next(self._dump_numbers):04}_{_name(module)}"
+            result = compile_and_serialize(module, settings, device_count, dump_name)
         logger.log(
             logging.WARNING if jax.config.jax_log_compiles else logging.DEBUG,  # like JAX
             "JAX-LLVM compiled %s in %.1f ms (%d bytes); loops: %s",
-            _name(module), duration, len(serialized_program), "; ".join(compiled.loops) or "none",
+            _name(module), result.duration, len(result.serialized), "; ".join(result.loops) or "none",
         )  # fmt: skip
-        return EmbeddedProgram(serialized_program, compiled.is_long)
+        return EmbeddedProgram(result.serialized, result.is_long)
 
 
 @created_once

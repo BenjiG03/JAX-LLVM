@@ -9,6 +9,7 @@ Unknown names and invalid values stop the program with an explanation.
 | `JAX_LLVM_NUM_THREADS` | all processors | Threads that programs may use; `1` disables parallel execution |
 | `JAX_LLVM_FAST_MATH` | `0` | `1` permits transformations that change rounding, infinite results and NaN, like `-ffast-math` |
 | `JAX_LLVM_FALLBACK` | `warn` | What happens if XLA has to compile a program: `warn` once for each reason, `log` it, or `error` |
+| `JAX_LLVM_COMPILE_PROCESSES` | `0` | Other processes that compile large programs, [see below](#compiling-several-programs-at-the-same-time) |
 | `JAX_LLVM_DUMP_TO` | | Directory for the StableHLO, LLVM IR and machine code of all programs, and a report about their loops |
 | `JAX_LLVM_TILE_SIZE` | `64KiB` | Memory for the intermediate results of a tile, [see below](#tuning-jax-llvm) |
 | `JAX_LLVM_THREAD_START_TIME` | `1` | Microseconds until other threads begin to work on a loop, [see below](#tuning-jax-llvm) |
@@ -38,6 +39,21 @@ jit_f to XLA: …`. With `JAX_LLVM_FALLBACK=error`, it becomes an exception, who
 compiled.
 
 `JAX_LLVM_DUMP_TO=directory` stores everything that is needed for a bug report.
+
+## Compiling several programs at the same time
+
+Most of JAX-LLVM is written in Python, and a process executes Python code in only one thread at a time. If several
+threads compile programs, or one of them compiles while another one traces the next program, they therefore wait for each
+other. With `JAX_LLVM_COMPILE_PROCESSES=4`, four other processes compile the programs instead:
+
+- This only helps if your program, or a library that it uses, compiles in several threads (`jax.jit(f).lower(x).compile()`).
+  Otherwise there is never more than one program to compile.
+- The processes start as soon as JAX is used, which takes one or two seconds, and need about 200 MB of memory each. They
+  end together with your program.
+- Your script is not executed again, so it does not need `if __name__ == "__main__":`.
+- Small programs, those that the other processes cannot compile, and all programs if `JAX_LLVM_DUMP_TO` is set, are still
+  compiled in your process. `JAX_LOG_COMPILES=1` shows the time that it took to compile a program, without the time
+  that it waited for a process.
 
 ## Tuning JAX-LLVM
 

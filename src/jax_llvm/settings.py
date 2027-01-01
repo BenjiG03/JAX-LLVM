@@ -9,7 +9,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Self
 
-from pydantic import BeforeValidator, ByteSize, Field, NonNegativeFloat, PositiveInt
+from pydantic import BeforeValidator, ByteSize, Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from .constants import constant, size_constant
@@ -104,6 +104,13 @@ class Settings(BaseSettings):
         description=(
             "File with other values for the constants that decide how programs are executed, for example the durations "
             "of operations. The options above take precedence."
+        ),
+    )
+    compile_processes: NonNegativeInt = Field(
+        0,
+        description=(
+            "Other processes that compile large programs, so that threads of the user's program can compile several at "
+            "the same time. 0 compiles all programs in the process of the user."
         ),
     )
     fallback: Fallback = Field(
